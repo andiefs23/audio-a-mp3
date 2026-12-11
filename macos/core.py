@@ -197,16 +197,18 @@ class QualityProbe:
     work: Path | None = None
     url: str = ''
     qualities: list = field(default_factory=list)
+    quality_details: list = field(default_factory=list)
     loading: bool = False
     log: object = None
 
     def state(self):
-        return dict(url=self.url, loading=self.loading, qualities=self.qualities)
+        return dict(url=self.url, loading=self.loading, qualities=self.qualities, qualityDetails=self.quality_details)
 
     def reset(self):
         self.cancel()
         self.url = ''
         self.qualities = []
+        self.quality_details = []
 
     def cancel(self):
         stop_process(self.process)
@@ -225,6 +227,7 @@ class QualityProbe:
         self.cancel()
         self.url = url
         self.qualities = []
+        self.quality_details = []
         self.work = Path(tempfile.mkdtemp(prefix='AudioMp3-probe-'))
         self.work.chmod(0o700)
         self.log = (self.work / 'probe.log').open('wb')
@@ -252,6 +255,8 @@ class QualityProbe:
                 data = json.loads(probe_file.read_text(encoding='utf-8'))
                 if data.get('url') == self.url and isinstance(data.get('qualities'), list):
                     self.qualities = [int(q) for q in data['qualities'] if isinstance(q, int)]
+                    if isinstance(data.get('qualityDetails'), list):
+                        self.quality_details = data['qualityDetails']
         except (OSError, ValueError, TypeError):
             pass
         if self.work:

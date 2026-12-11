@@ -51,16 +51,30 @@ function scheduleProbe() {
   probeTimer = setTimeout(() => send('probe', {url}), 250);
 }
 
+function formatEta(seconds) {
+  if (!seconds || seconds <= 0) return '';
+  if (seconds < 15) return '~' + Math.max(2, Math.round(seconds)) + ' s';
+  if (seconds < 55) return '~' + (Math.round(seconds / 5) * 5) + ' s';
+  return '~' + Math.max(1, Math.round(seconds / 60)) + ' min';
+}
+
 function syncQualityOptions(url) {
   const probe = linkState && linkState.probe;
   const matches = probe && probe.url === url;
+  const details = matches && Array.isArray(probe.qualityDetails) && probe.qualityDetails.length ? probe.qualityDetails : null;
   const detected = matches && Array.isArray(probe.qualities) && probe.qualities.length ? probe.qualities : null;
-  const options = detected
-    ? detected.map((h, i) => ({
-        value: String(h),
-        label: (QUALITY_NAMES[h] || (h + 'p')) + (i === 0 ? ' · Màxima' : '')
-      }))
-    : DEFAULT_QUALITIES;
+  const options = details
+    ? details.map(d => {
+        const eta = formatEta(d.seconds);
+        const name = QUALITY_NAMES[d.height] || (d.height + 'p');
+        return {value: String(d.height), label: eta ? (name + ' · ' + eta) : name};
+      })
+    : detected
+      ? detected.map((h, i) => ({
+          value: String(h),
+          label: (QUALITY_NAMES[h] || (h + 'p')) + (i === 0 ? ' · Màxima' : '')
+        }))
+      : DEFAULT_QUALITIES;
   const key = options.map(o => o.value + ':' + o.label).join('|');
   const select = $('link-quality');
   if (key !== lastOptionsKey) {
@@ -72,14 +86,29 @@ function syncQualityOptions(url) {
       select.append(el);
     }
     lastOptionsKey = key;
-    if (detected && !userPickedQuality) {
-      selectedQuality = String(detected[0]);
+    if ((details || detected) && !userPickedQuality) {
+      selectedQuality = options[0].value;
     } else if (!options.some(o => o.value === selectedQuality)) {
       selectedQuality = options[0].value;
     }
   }
   select.value = selectedQuality;
-  $('quality-status').hidden = !(matches && probe.loading);
+  const statusEl = $('quality-status');
+  if (matches && probe.loading) {
+    statusEl.textContent = 'Calculant temps…';
+    statusEl.hidden = false;
+  } else if (details) {
+    const activeDetail = details.find(d => String(d.height) === selectedQuality);
+    if (activeDetail && activeDetail.seconds) {
+      const eta = formatEta(activeDetail.seconds);
+      statusEl.textContent = activeDetail.needsConvert ? ('Estimat: ' + eta + ' (inclou conversió)') : ('Estimat: ' + eta);
+      statusEl.hidden = false;
+    } else {
+      statusEl.hidden = true;
+    }
+  } else {
+    statusEl.hidden = true;
+  }
 }
 
 function renderLink() {

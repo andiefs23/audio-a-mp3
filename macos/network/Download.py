@@ -200,8 +200,93 @@ def load_probe_cache(url: str, quality: str) -> dict | None:
     }
 
 
+def estimate_quality_seconds(height: int, duration: float, size_bytes: int, fps: float, vcodec: str | None) -> tuple[int, bool]:
+    """Estimate total seconds (download + mux/convert) for a given YouTube quality tier."""
+    dur = max(0.0, float(duration or 0.0))
+    size_mb = max(0.5, (size_bytes or 0) / (1024 * 1024))
+    # Conservative average home broadband (~18 MB/s) + connection/mux overhead
+    dl_sec = max(2.0, size_mb / 18.0)
+    needs_convert = not is_quicktime_video_codec(vcodec)
+    if not needs_convert:
+        conv_sec = max(1.0, size_mb / 250.0)
+    else:
+        hi_fps = float(fps or 30) >= 48
+        if height >= 4320:
+            factor = 1.4 if hi_fps else 0.9
+        elif height >= 2160:
+            factor = 0.55 if hi_fps else 0.30
+        elif height >= 1440:
+            factor = 0.30 if hi_fps else 0.18
+        else:
+            factor = 0.16 if hi_fps else 0.10
+        conv_sec = max(3.0, dur * factor)
+    return max(2, int(round(dl_sec + conv_sec))), needs_convert
+
+
+def extract_quality_details(info: dict | None) -> list[dict]:
+    """Return sorted descending quality tiers with realistic time and size estimates."""
+    formats = (info or {}).get('formats') or []
+    duration = float((info or {}).get('duration') or 0.0)
+    audio_bytes = 0
+    for f in formats:
+        if isinstance(f, dict) and f.get('vcodec') in (None, 'none') and f.get('acodec') not in (None, 'none'):
+            ab = int(f.get('filesize') or f.get('filesize_approx') or 0)
+            if ab > audio_bytes:
+                audio_bytes = ab
+    if not audio_bytes and duration > 0:
+        audio_bytes = int(duration * 16_000)
+
+    by_tier: dict[int, list[dict]] = {}
+    for fmt in formats:
+        if not isinstance(fmt, dict) or fmt.get('vcodec') in (None, 'none'):
+            continue
+        note = str(fmt.get('format_note') or '')
+        m = re.match(r'^(\d{3,4})p', note)
+        if m:
+            raw = int(m.group(1))
+        else:
+            h = fmt.get('height')
+            w = fmt.get('width')
+            if not isinstance(h, int) or h < 144:
+                continue
+            raw = min(w, h) if isinstance(w, int) and h > w else h
+        tier = None
+        for std in STANDARD_HEIGHTS:
+            if abs(raw - std) <= max(40, int(std * 0.12)):
+                tier = std
+                break
+        if tier is not None:
+            by_tier.setdefault(tier, []).append(fmt)
+
+    details: list[dict] = []
+    for tier in sorted(by_tier.keys(), reverse=True):
+        candidates = by_tier[tier]
+        def pref(f: dict) -> tuple:
+            vc = str(f.get('vcodec') or '').lower()
+            is_avc = 1 if vc.startswith(('avc', 'h264')) else 0
+            is_vp9 = 1 if vc.startswith('vp') else 0
+            is_https = 1 if f.get('protocol') in ('http', 'https') else 0
+            codec_rank = (is_avc, is_https, is_vp9) if tier <= 1080 else (is_avc, is_vp9, is_https)
+            return (*codec_rank, float(f.get('fps') or 0), float(f.get('tbr') or 0))
+        chosen = max(candidates, key=pref)
+        vbytes = int(chosen.get('filesize') or chosen.get('filesize_approx') or 0)
+        if not vbytes and duration > 0 and chosen.get('tbr'):
+            vbytes = int(float(chosen['tbr']) * 125.0 * duration)
+        total_bytes = vbytes + audio_bytes
+        seconds, needs_convert = estimate_quality_seconds(
+            tier, duration, total_bytes, float(chosen.get('fps') or 30), chosen.get('vcodec')
+        )
+        details.append({
+            'height': tier,
+            'seconds': seconds,
+            'sizeMb': round(total_bytes / (1024 * 1024), 1) if total_bytes > 0 else 0,
+            'needsConvert': needs_convert,
+        })
+    return details
+
+
 def probe_qualities(url: str, work: Path, qjs: Path | None = None) -> Path:
-    """Fast metadata-only probe to detect available video qualities (e.g. 4K 2160p, 1440p, 1080p)."""
+    """Fast metadata-only probe to detect available video qualities and estimated download times."""
     from yt_dlp import YoutubeDL
     opts = options(work, url, qjs, media_format='mp4')
     opts['skip_download'] = True
@@ -215,11 +300,13 @@ def probe_qualities(url: str, work: Path, qjs: Path | None = None) -> Path:
         if info and 'entries' in info:
             info = next((e for e in info['entries'] if e), None)
     save_probe_cache(url, info)
-    qualities = extract_available_qualities((info or {}).get('formats'))
+    details = extract_quality_details(info)
+    qualities = [d['height'] for d in details]
     payload = {
         'url': url,
         'title': clean_line((info or {}).get('title') or ''),
         'qualities': qualities,
+        'qualityDetails': details,
     }
     out = work / 'probe.json'
     atomic_text(out, json.dumps(payload, ensure_ascii=False))

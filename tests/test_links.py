@@ -116,6 +116,22 @@ class Links(unittest.TestCase):
                 hit1080 = D.load_probe_cache(url, '1080')
                 self.assertEqual(hit1080['requested_formats'][0]['format_id'], '137')
 
+    def test_extract_quality_details_estimates_times(self):
+        info = {
+            'duration': 600,
+            'formats': [
+                {'vcodec': 'vp9', 'acodec': 'none', 'width': 3840, 'height': 2160, 'fps': 30, 'filesize': 400_000_000, 'protocol': 'https'},
+                {'vcodec': 'avc1.640028', 'acodec': 'none', 'width': 1920, 'height': 1080, 'fps': 30, 'filesize': 100_000_000, 'protocol': 'https'},
+                {'vcodec': 'none', 'acodec': 'mp4a.40.2', 'filesize': 10_000_000, 'protocol': 'https'},
+            ],
+        }
+        details = D.extract_quality_details(info)
+        self.assertEqual([d['height'] for d in details], [2160, 1080])
+        self.assertTrue(details[0]['needsConvert'])
+        self.assertFalse(details[1]['needsConvert'])
+        self.assertGreater(details[0]['seconds'], 120)
+        self.assertLess(details[1]['seconds'], 20)
+
     def test_spotify_rejects_wrong_recordings(self):
         track = S.Track('4cOdK2wGLETKBW3PvgPWqT', 'Example', ('Artist',), 180)
         info = dict(id='BaW_jenozKc', title='Example', channel='Artist - Topic', duration=180)
