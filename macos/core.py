@@ -69,6 +69,7 @@ class Row:
     native_pending: bool = False
     media_format: str = 'mp3'
     quality: str = 'best'
+    progress: dict | None = None
 
     @property
     def busy(self):
@@ -84,6 +85,7 @@ class Row:
             quality=self.quality,
             message=self.message,
             error=bool(self.error),
+            progress=self.progress if self.busy else None,
         )
 
     def clean(self):
@@ -114,9 +116,10 @@ class Row:
         if not self.work:
             self.work = Path(tempfile.mkdtemp(prefix='AudioMp3-'))
             self.work.chmod(0o700)
-        for name in ('result.txt', 'status.txt'):
+        for name in ('result.txt', 'status.txt', 'progress.json'):
             (self.work / name).unlink(missing_ok=True)
         self.mode, self.error = mode, ''
+        self.progress = dict(percent=4, stage='Connectant…', detail='', indeterminate=True) if mode in ('prepare', 'native-media') else None
         self.log = (self.work / 'worker.log').open('wb')
         is_video = (Path(str(source)).suffix.lower() == '.mp4') if mode == 'save' else (self.media_format == 'mp4')
         try:
@@ -151,16 +154,24 @@ class Row:
             self.clean()
         self.message = 'Operació aturada.'
         self.error = ''
+        self.progress = None
 
     def tick(self):
         if self.process is None:
             return None
+        prog_raw = text(self.work / 'progress.json', 4096)
+        if prog_raw:
+            try:
+                self.progress = json.loads(prog_raw)
+            except ValueError:
+                pass
         update = text(self.work / 'status.txt')
         if update:
             self.message = update
         if self.process.poll() is None:
             return None
         self.process = None
+        self.progress = None
         if self.log:
             self.log.close()
             self.log = None

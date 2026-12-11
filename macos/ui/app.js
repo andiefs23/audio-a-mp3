@@ -6,22 +6,22 @@ const send = (action, extra = {}) => {
 const $ = id => document.getElementById(id);
 let current = 'files', activeIndex = -1, linkState = null, selectedFormat = 'mp3', selectedQuality = '1080', userPickedQuality = false, probeTimer = null, lastOptionsKey = '';
 const DEFAULT_QUALITIES = [
-  {value: 'best', label: 'Màxima qualitat'},
-  {value: '2160', label: '4K (2160p)'},
-  {value: '1440', label: '2K (1440p)'},
-  {value: '1080', label: '1080p (Full HD)'},
-  {value: '720', label: '720p (HD)'},
-  {value: '480', label: '480p (Estàndard)'},
-  {value: '360', label: '360p (Lleuger)'}
+  {value: 'best', label: 'Màxima'},
+  {value: '2160', label: '4K'},
+  {value: '1440', label: '2K'},
+  {value: '1080', label: '1080p Full HD'},
+  {value: '720', label: '720p HD'},
+  {value: '480', label: '480p'},
+  {value: '360', label: '360p'}
 ];
 const QUALITY_NAMES = {
-  4320: '8K (4320p)',
-  2160: '4K (2160p)',
-  1440: '2K (1440p)',
-  1080: '1080p (Full HD)',
-  720: '720p (HD)',
-  480: '480p (Estàndard)',
-  360: '360p (Lleuger)'
+  4320: '8K',
+  2160: '4K',
+  1440: '2K',
+  1080: '1080p Full HD',
+  720: '720p HD',
+  480: '480p',
+  360: '360p'
 };
 function tab(name) {
   current = name;
@@ -74,7 +74,7 @@ function syncQualityOptions(url) {
     ? details.map(d => {
         const eta = formatEta(d.seconds);
         const name = QUALITY_NAMES[d.height] || (d.height + 'p');
-        return {value: String(d.height), label: eta ? (name + ' · ' + eta) : name};
+        return {value: String(d.height), label: eta ? (name + ' (' + eta + ')') : name};
       })
     : detected
       ? detected.map(h => ({
@@ -149,6 +149,18 @@ function renderLink() {
   $('link-download').textContent = readyIsVideo ? 'Descarrega MP4' : 'Descarrega MP3';
   $('link-download').disabled = busy || !native;
   $('link-details').hidden = !(row && row.error);
+  const prog = busy && row && row.progress ? row.progress : null;
+  $('link-progress').hidden = !prog;
+  $('link-status').hidden = Boolean(prog);
+  if (prog) {
+    const pct = Math.max(0, Math.min(100, Number(prog.percent) || 0));
+    $('progress-stage').textContent = prog.stage || 'Processant…';
+    $('progress-detail').textContent = prog.detail || '';
+    $('progress-pct').textContent = prog.indeterminate ? '' : (pct + '%');
+    $('progress-bar').setAttribute('aria-valuenow', String(pct));
+    $('progress-fill').classList.toggle('indeterminate', Boolean(prog.indeterminate));
+    $('progress-fill').style.width = prog.indeterminate ? '' : (pct + '%');
+  }
   $('link-status').textContent = row ? row.message : '';
   $('auth').hidden = activeIndex !== 2;
   $('auth').textContent = linkState && linkState.connected ? 'Desconnecta Instagram' : 'Inicia sessió a Instagram';

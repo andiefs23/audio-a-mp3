@@ -144,7 +144,7 @@ class Controller(NSObject):
         self.window.center()
         self.window.makeKeyAndOrderFront_(None)
         self.app.activateIgnoringOtherApps_(True)
-        self.timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(.25, self, 'tick:', None, True)
+        self.timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(.15, self, 'tick:', None, True)
 
     @objc.python_method
     def instagram_service(self):

@@ -30,6 +30,20 @@ def status(work: Path, text: str) -> None:
     atomic_text(work / 'status.txt', clean_line(text)[:500])
 
 
+def set_progress(work: Path | None, percent: float, stage: str, detail: str = '', indeterminate: bool = False) -> None:
+    if not work:
+        return
+    pct = max(0, min(100, int(round(percent))))
+    payload = {
+        'percent': pct,
+        'stage': clean_line(stage)[:120],
+        'detail': clean_line(detail)[:80],
+        'indeterminate': bool(indeterminate),
+    }
+    atomic_text(work / 'progress.json', json.dumps(payload, ensure_ascii=False))
+    status(work, f'{payload["stage"]} {pct}%' if not indeterminate else payload['stage'])
+
+
 VIDEO_QUALITIES = ('best', '4320', '2160', '1440', '1080', '720', '480', '360')
 STANDARD_HEIGHTS = (4320, 2160, 1440, 1080, 720, 480, 360)
 
@@ -398,16 +412,17 @@ def options(work: Path, url: str, qjs: Path | None = None, media_format: str = '
             return
         LAST_PROGRESS = now
         if data['status'] == 'finished':
-            status(work, 'Preparant el vídeo…' if is_video else 'Preparant l’àudio…')
+            set_progress(work, 82 if not is_video else 88, 'Finalitzant…')
         elif data['status'] == 'downloading':
             total = data.get('total_bytes') or data.get('total_bytes_estimate')
             speed = data.get('speed')
-            speed_txt = f' · {speed / (1024 * 1024):.1f} MB/s' if speed and speed > 0 else ''
-            label = 'Descarregant vídeo…' if is_video else 'Descarregant àudio…'
+            speed_txt = f'{speed / (1024 * 1024):.1f} MB/s' if speed and speed > 0 else ''
             if total:
-                status(work, f"Descarregant… {data.get('downloaded_bytes', 0) / total:.0%}{speed_txt}")
+                ratio = min(1.0, max(0.0, data.get('downloaded_bytes', 0) / total))
+                pct = 6 + ratio * (76 if not is_video else 82)
+                set_progress(work, pct, 'Descarregant…', speed_txt)
             else:
-                status(work, f"{label}{speed_txt}")
+                set_progress(work, 15, 'Descarregant…', speed_txt, indeterminate=True)
     opts = {
         'quiet': True, 'no_warnings': True, 'logger': Logger(),
         'noplaylist': True, 'playlist_items': '1', 'skip_download': False,
@@ -550,8 +565,16 @@ def is_quicktime_audio_codec(acodec: str | None) -> bool:
     return a.startswith(('mp4a', 'aac', 'alac', 'mp3'))
 
 
-def run_ffmpeg_with_progress(cmd: list[str], work: Path | None, duration: float, label: str, flags: int) -> tuple[int, str]:
-    """Run FFmpeg and report live percentage progress when duration is known."""
+def run_ffmpeg_with_progress(
+    cmd: list[str],
+    work: Path | None,
+    duration: float,
+    label: str,
+    flags: int,
+    pct_start: float = 38.0,
+    pct_end: float = 98.0,
+) -> tuple[int, str]:
+    """Run FFmpeg and report live percentage progress mapped onto [pct_start, pct_end]."""
     if not work or not duration or duration <= 0:
         res = subprocess.run(cmd, capture_output=True, timeout=3600, creationflags=flags)
         return res.returncode, res.stderr.decode('utf-8', errors='replace').strip()
@@ -565,10 +588,11 @@ def run_ffmpeg_with_progress(cmd: list[str], work: Path | None, duration: float,
                 try:
                     us = int(line.split('=', 1)[1].strip())
                     now = time.monotonic()
-                    if now - last_update >= 0.3:
+                    if now - last_update >= 0.2:
                         last_update = now
-                        pct = min(0.99, max(0.0, (us / 1_000_000.0) / duration))
-                        status(work, f'{label} {pct:.0%}')
+                        ratio = min(0.99, max(0.0, (us / 1_000_000.0) / duration))
+                        pct = pct_start + ratio * (pct_end - pct_start)
+                        set_progress(work, pct, label)
                 except ValueError:
                     pass
         _, err = proc.communicate(timeout=3600)
@@ -625,7 +649,7 @@ def mux_video_audio_mp4(
             '-movflags', '+faststart', str(converted),
         ]
         last_code, last_err = run_ffmpeg_with_progress(
-            transcode_cmd, work, duration, 'Convertint vídeo per a QuickTime…', flags
+            transcode_cmd, work, duration, 'Preparant el vídeo…', flags, pct_start=38.0, pct_end=98.0
         )
         if not last_code and converted.is_file() and converted.stat().st_size > 0:
             return
@@ -655,11 +679,12 @@ def fast_download_stream(
     total_size: int,
     work: Path,
     *,
-    label: str = 'Descarregant vídeo…',
+    label: str = 'Descarregant…',
     workers: int = 16,
     chunk_size: int = 2 * 1024 * 1024,
+    on_progress=None,
 ) -> bool:
-    """Multi-connection HTTP Range downloader (~8x faster on YouTube 4K single-stream DASH)."""
+    """Multi-connection HTTP Range downloader (~8-10x faster on YouTube single-stream DASH)."""
     import threading
     from concurrent.futures import ThreadPoolExecutor
     import requests
@@ -717,12 +742,15 @@ def fast_download_stream(
                         with lock:
                             done_bytes += n
                             now = time.monotonic()
-                            if now - last_update >= 0.25:
+                            if now - last_update >= 0.18:
                                 last_update = now
                                 elapsed = max(now - started, 0.05)
                                 speed = done_bytes / (1024 * 1024) / elapsed
-                                pct = min(1.0, done_bytes / total_size)
-                                status(work, f'{label} {pct:.0%} · {speed:.1f} MB/s')
+                                if on_progress is not None:
+                                    on_progress(done_bytes, speed)
+                                else:
+                                    pct = 5 + min(1.0, done_bytes / total_size) * 89
+                                    set_progress(work, pct, label, f'{speed:.1f} MB/s')
                     resp.close()
                     if written == expected:
                         return
@@ -747,7 +775,7 @@ def fast_download_stream(
 
 
 def try_fast_mp4_download(info: dict, work: Path, ffmpeg_bin: Path) -> Path | None:
-    """Download direct HTTPS video (+ optional audio) streams in parallel and mux in one single FFmpeg pass."""
+    """Download direct HTTPS video (+ optional audio) streams in parallel with one unified 0-100% progress bar."""
     req_formats = info.get('requested_formats')
     if req_formats and len(req_formats) == 2:
         streams = list(req_formats)
@@ -766,10 +794,27 @@ def try_fast_mp4_download(info: dict, work: Path, ffmpeg_bin: Path) -> Path | No
     media_dir.mkdir(parents=True, exist_ok=True)
     vfmt = streams[0]
     vsize = int(vfmt['filesize'])
+    asize = int(streams[1]['filesize']) if len(streams) == 2 else 0
+    combined_total = max(1, vsize + asize)
+
+    vcodec_hint = vfmt.get('vcodec')
+    acodec_hint = streams[1].get('acodec') if len(streams) == 2 else vfmt.get('acodec')
+    needs_convert = not (is_quicktime_video_codec(vcodec_hint) and is_quicktime_audio_codec(acodec_hint))
+    dl_start = 4.0
+    dl_end = 38.0 if needs_convert else 94.0
+
+    def report_dl(bytes_done: int, speed_mbps: float) -> None:
+        ratio = min(1.0, max(0.0, bytes_done / combined_total))
+        pct = dl_start + ratio * (dl_end - dl_start)
+        set_progress(work, pct, 'Descarregant…', f'{speed_mbps:.1f} MB/s')
+
     vext = re.sub(r'[^a-z0-9]', '', (vfmt.get('ext') or 'mp4').lower()) or 'mp4'
     video_path = media_dir / f'fast_video.{vext}'
     v_workers = 16 if vsize >= 8 * 1024 * 1024 else 8 if vsize >= 2 * 1024 * 1024 else 1
-    if not fast_download_stream(vfmt['url'], vfmt.get('http_headers'), video_path, vsize, work, label='Descarregant vídeo…', workers=v_workers):
+    if not fast_download_stream(
+        vfmt['url'], vfmt.get('http_headers'), video_path, vsize, work,
+        workers=v_workers, on_progress=lambda done, spd: report_dl(done, spd),
+    ):
         return None
 
     audio_path = None
@@ -777,19 +822,24 @@ def try_fast_mp4_download(info: dict, work: Path, ffmpeg_bin: Path) -> Path | No
         afmt = streams[1]
         aext = re.sub(r'[^a-z0-9]', '', (afmt.get('ext') or 'm4a').lower()) or 'm4a'
         audio_path = media_dir / f'fast_audio.{aext}'
-        a_workers = 4 if int(afmt['filesize']) >= 4 * 1024 * 1024 else 1
-        if not fast_download_stream(afmt['url'], afmt.get('http_headers'), audio_path, int(afmt['filesize']), work, label='Descarregant àudio…', workers=a_workers):
+        a_workers = 4 if asize >= 4 * 1024 * 1024 else 1
+        if not fast_download_stream(
+            afmt['url'], afmt.get('http_headers'), audio_path, asize, work,
+            workers=a_workers, on_progress=lambda done, spd: report_dl(vsize + done, spd),
+        ):
             return None
 
-    status(work, 'Muntant el vídeo MP4…')
+    if needs_convert:
+        set_progress(work, 38, 'Preparant el vídeo…')
+    else:
+        set_progress(work, 96, 'Finalitzant…')
     converted = work / 'converted.mp4'
-    vcodec_hint = vfmt.get('vcodec')
-    acodec_hint = streams[1].get('acodec') if len(streams) == 2 else vfmt.get('acodec')
     duration = float(info.get('duration') or 0)
     mux_video_audio_mp4(
         video_path, audio_path, converted, ffmpeg_bin,
         vcodec_hint=vcodec_hint, acodec_hint=acodec_hint, work=work, duration=duration,
     )
+    set_progress(work, 100, 'A punt')
     return converted
 
 
@@ -807,7 +857,7 @@ def download(
     from yt_dlp import YoutubeDL
     fmt = normalize_media_format(media_format)
     qual = normalize_quality(quality)
-    status(work, 'Connectant amb el servei…')
+    set_progress(work, 4, 'Connectant…', indeterminate=True)
     host = (urllib.parse.urlsplit(url).hostname or '').lower()
     if host == 'open.spotify.com':
         import SpotifyMatch
@@ -902,7 +952,7 @@ def download(
             header = response_file.read(512).lstrip(b'\xef\xbb\xbf \t\r\n').lower()
         if not header or header.startswith((b'<html', b'<!doctype html')):
             raise ValueError('El servei o la xarxa ha retornat una pàgina de bloqueig en lloc del vídeo.')
-        status(work, 'Preparant el vídeo MP4…' if is_video else 'Convertint l’àudio…')
+        set_progress(work, 88 if is_video else 80, 'Preparant el vídeo…' if is_video else 'Convertint a MP3…', indeterminate=not is_video)
         converted = work / ('converted' + ext)
         try:
             validate_mp4(media)
