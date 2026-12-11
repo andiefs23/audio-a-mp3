@@ -4,7 +4,7 @@ const send = (action, extra = {}) => {
   if (native) window.webkit.messageHandlers.app.postMessage(JSON.stringify({action, ...extra}));
 };
 const $ = id => document.getElementById(id);
-let current = 'files', activeIndex = -1, linkState = null, selectedFormat = 'mp3', selectedQuality = 'best', userPickedQuality = false, probeTimer = null, lastOptionsKey = '';
+let current = 'files', activeIndex = -1, linkState = null, selectedFormat = 'mp3', selectedQuality = '1080', userPickedQuality = false, probeTimer = null, lastOptionsKey = '';
 const DEFAULT_QUALITIES = [
   {value: 'best', label: 'Màxima qualitat'},
   {value: '2160', label: '4K (2160p)'},
@@ -48,7 +48,14 @@ function scheduleProbe() {
   clearTimeout(probeTimer);
   const url = $('link-url').value.trim();
   if (!native || selectedFormat !== 'mp4' || activeIndex !== 0 || !url) return;
-  probeTimer = setTimeout(() => send('probe', {url}), 250);
+  probeTimer = setTimeout(() => send('probe', {url}), 60);
+}
+
+function pickDefaultQuality(options) {
+  // Default to 1080p when available (fast & QuickTime-native), else highest <= 1080, else first option.
+  if (options.some(o => o.value === '1080')) return '1080';
+  const below = options.find(o => Number(o.value) > 0 && Number(o.value) <= 1080);
+  return below ? below.value : options[0].value;
 }
 
 function formatEta(seconds) {
@@ -70,9 +77,9 @@ function syncQualityOptions(url) {
         return {value: String(d.height), label: eta ? (name + ' · ' + eta) : name};
       })
     : detected
-      ? detected.map((h, i) => ({
+      ? detected.map(h => ({
           value: String(h),
-          label: (QUALITY_NAMES[h] || (h + 'p')) + (i === 0 ? ' · Màxima' : '')
+          label: QUALITY_NAMES[h] || (h + 'p')
         }))
       : DEFAULT_QUALITIES;
   const key = options.map(o => o.value + ':' + o.label).join('|');
@@ -86,26 +93,17 @@ function syncQualityOptions(url) {
       select.append(el);
     }
     lastOptionsKey = key;
-    if ((details || detected) && !userPickedQuality) {
-      selectedQuality = options[0].value;
+    if (!userPickedQuality) {
+      selectedQuality = pickDefaultQuality(options);
     } else if (!options.some(o => o.value === selectedQuality)) {
-      selectedQuality = options[0].value;
+      selectedQuality = pickDefaultQuality(options);
     }
   }
   select.value = selectedQuality;
   const statusEl = $('quality-status');
   if (matches && probe.loading) {
-    statusEl.textContent = 'Calculant temps…';
+    statusEl.textContent = 'Calculant…';
     statusEl.hidden = false;
-  } else if (details) {
-    const activeDetail = details.find(d => String(d.height) === selectedQuality);
-    if (activeDetail && activeDetail.seconds) {
-      const eta = formatEta(activeDetail.seconds);
-      statusEl.textContent = activeDetail.needsConvert ? ('Estimat: ' + eta + ' (inclou conversió)') : ('Estimat: ' + eta);
-      statusEl.hidden = false;
-    } else {
-      statusEl.hidden = true;
-    }
   } else {
     statusEl.hidden = true;
   }
@@ -130,7 +128,8 @@ function renderLink() {
     $('platform-logo').alt = platform.name;
     $('platform-name').textContent = platform.name;
   }
-  $('link-hint').textContent = platform ? 'Plataforma reconeguda' : url ? 'Enganxa un enllaç HTTPS de les plataformes compatibles.' : 'Reconeixerem la plataforma automàticament.';
+  $('link-hint').hidden = Boolean(platform);
+  $('link-hint').textContent = url ? 'Enganxa un enllaç HTTPS de les plataformes compatibles.' : 'Reconeixerem la plataforma automàticament.';
 
   $('fmt-mp3').classList.toggle('selected', !isVideo);
   $('fmt-mp3').setAttribute('aria-checked', String(!isVideo));
@@ -158,7 +157,7 @@ function renderLink() {
 $('link-url').oninput = () => {
   activeIndex = LinkPlatforms.detect($('link-url').value);
   userPickedQuality = false;
-  selectedQuality = 'best';
+  selectedQuality = '1080';
   // Invalidate every prepared result immediately, before the native render arrives.
   invalidatePrepared();
   renderLink();
