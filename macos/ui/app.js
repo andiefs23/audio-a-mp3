@@ -4,7 +4,7 @@ const send = (action, extra = {}) => {
   if (native) window.webkit.messageHandlers.app.postMessage(JSON.stringify({action, ...extra}));
 };
 const $ = id => document.getElementById(id);
-let current = 'files', activeIndex = -1, linkState = null;
+let current = 'files', activeIndex = -1, linkState = null, selectedFormat = 'mp3', selectedQuality = 'best';
 function tab(name) {
   current = name;
   for (const n of ['files', 'links']) {
@@ -21,6 +21,11 @@ $('file-convert').onclick = () => send('convertFiles');
 $('file-details').onclick = () => send('fileDetails');
 $('reveal').onclick = () => send('reveal');
 
+function invalidatePrepared() {
+  if (linkState) linkState.rows = linkState.rows.map(row => row.busy ? row : {...row, busy: false, ready: false, readyFormat: '', message: '', error: false});
+  send('urlChanged');
+}
+
 function renderLink() {
   const rows = linkState ? linkState.rows : [];
   const busyIndex = rows.findIndex(row => row.busy);
@@ -28,6 +33,10 @@ function renderLink() {
   if (busy) activeIndex = busyIndex;
   const row = rows[activeIndex];
   const platform = LinkPlatforms.platforms[activeIndex];
+  const videoAllowed = !platform || platform.video !== false;
+  const effectiveFormat = videoAllowed ? selectedFormat : 'mp3';
+  const isVideo = effectiveFormat === 'mp4';
+
   $('link-url').disabled = busy;
   $('platform-badge').hidden = !platform;
   if (platform) {
@@ -36,10 +45,23 @@ function renderLink() {
     $('platform-name').textContent = platform.name;
   }
   $('link-hint').textContent = platform ? 'Plataforma reconeguda' : $('link-url').value.trim() ? 'Enganxa un enllaç HTTPS de les plataformes compatibles.' : 'Reconeixerem la plataforma automàticament.';
+
+  $('fmt-mp3').classList.toggle('selected', !isVideo);
+  $('fmt-mp3').setAttribute('aria-checked', String(!isVideo));
+  $('fmt-mp3').disabled = busy;
+  $('fmt-mp4').classList.toggle('selected', isVideo);
+  $('fmt-mp4').setAttribute('aria-checked', String(isVideo));
+  $('fmt-mp4').disabled = busy || !videoAllowed;
+  $('quality-wrap').hidden = !isVideo;
+  $('link-quality').value = selectedQuality;
+  $('link-quality').disabled = busy;
+
   $('spotify-note').hidden = activeIndex !== 3;
-  $('link-convert').textContent = busy ? 'Atura' : 'Converteix a MP3';
+  $('link-convert').textContent = busy ? 'Atura' : (isVideo ? 'Prepara MP4' : 'Converteix a MP3');
   $('link-convert').disabled = !native || activeIndex < 0;
+  const readyIsVideo = row && row.readyFormat === 'mp4';
   $('link-download').hidden = !(row && row.ready);
+  $('link-download').textContent = readyIsVideo ? 'Descarrega MP4' : 'Descarrega MP3';
   $('link-download').disabled = busy || !native;
   $('link-details').hidden = !(row && row.error);
   $('link-status').textContent = row ? row.message : '';
@@ -50,11 +72,31 @@ function renderLink() {
 $('link-url').oninput = () => {
   activeIndex = LinkPlatforms.detect($('link-url').value);
   // Invalidate every prepared result immediately, before the native render arrives.
-  if (linkState) linkState.rows = linkState.rows.map(row => row.busy ? row : {busy: false, ready: false, message: '', error: false});
+  invalidatePrepared();
   renderLink();
-  send('urlChanged');
 };
-$('link-convert').onclick = () => send('prepare', {row: activeIndex, url: $('link-url').value.trim()});
+$('fmt-mp3').onclick = () => {
+  if (selectedFormat === 'mp3') return;
+  selectedFormat = 'mp3';
+  invalidatePrepared();
+  renderLink();
+};
+$('fmt-mp4').onclick = () => {
+  if (selectedFormat === 'mp4') return;
+  selectedFormat = 'mp4';
+  invalidatePrepared();
+  renderLink();
+};
+$('link-quality').onchange = () => {
+  selectedQuality = $('link-quality').value;
+  invalidatePrepared();
+  renderLink();
+};
+$('link-convert').onclick = () => {
+  const platform = LinkPlatforms.platforms[activeIndex];
+  const effectiveFormat = (!platform || platform.video !== false) ? selectedFormat : 'mp3';
+  send('prepare', {row: activeIndex, url: $('link-url').value.trim(), format: effectiveFormat, quality: selectedQuality});
+};
 $('link-url').onkeydown = event => {
   if (event.key === 'Enter' && !$('link-convert').disabled) $('link-convert').click();
 };

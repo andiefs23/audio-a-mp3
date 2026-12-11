@@ -24,6 +24,9 @@ URLS = [
     ('https://www.instagram.com/reel/Chunk8-jurw/', 2),
     ('https://instagram.com/stories/example/12345/', 2),
     ('https://open.spotify.com/intl-es/track/4cOdK2wGLETKBW3PvgPWqT?si=x', 3),
+    ('https://www.tiktok.com/@example/video/7123456789012345678', 4),
+    ('https://vm.tiktok.com/ZM8example/', 4),
+    ('https://vt.tiktok.com/ZS8example/', 4),
 ]
 
 
@@ -51,9 +54,21 @@ class Links(unittest.TestCase):
     def test_direct_content_required(self):
         for url in ['https://youtube.com/', 'https://x.com/profile', 'https://instagram.com/profile/',
                     'https://open.spotify.com/playlist/4cOdK2wGLETKBW3PvgPWqT',
-                    'https://open.spotify.com/track/short']:
+                    'https://open.spotify.com/track/short',
+                    'https://www.tiktok.com/', 'https://www.tiktok.com/@profile']:
             with self.subTest(url=url), self.assertRaises(ValueError):
                 D.validate_url(url)
+
+    def test_mp4_quality_selectors(self):
+        self.assertEqual(D.normalize_quality('1080p'), '1080')
+        self.assertEqual(D.normalize_quality('invalid'), 'best')
+        for q in ('1080', '720', '480', '360'):
+            sel = D.mp4_format_selector(q, social=False)
+            self.assertIn(f'height<={q}', sel)
+            self.assertIn('avc1', sel)
+        best_sel = D.mp4_format_selector('best', social=False)
+        self.assertNotIn('height<=', best_sel)
+        self.assertIn('avc1', best_sel)
 
     def test_spotify_rejects_wrong_recordings(self):
         track = S.Track('4cOdK2wGLETKBW3PvgPWqT', 'Example', ('Artist',), 180)
@@ -81,12 +96,13 @@ class Links(unittest.TestCase):
                 def __exit__(self, *args): pass
                 def extract_info(self, url, download=True):
                     return {**info, 'requested_downloads': [{'filepath': str(tone)}]}
-            urls = [URLS[0][0], URLS[2][0], URLS[4][0], 'https://open.spotify.com/track/' + track.id]
+            urls = [URLS[0][0], URLS[2][0], URLS[4][0], 'https://open.spotify.com/track/' + track.id, URLS[7][0]]
             for i, url in enumerate(urls):
                 work = base / str(i); work.mkdir()
                 with self.subTest(url=url), patch.object(yt_dlp, 'YoutubeDL', Extractor), patch.object(D, 'options', return_value={}), patch.object(S, 'resolve', return_value=(track, info)):
                     ready = D.download(url, work / 'ready', work, ffmpeg)
                     self.assertTrue(ready.is_file())
+                    self.assertEqual(ready.suffix, '.mp3')
                     target = work / 'saved.mp3'
                     D.save_prepared(ready, target, work)
                     self.assertEqual(ready.read_bytes(), target.read_bytes())
@@ -98,6 +114,45 @@ class Links(unittest.TestCase):
                     if i == 3:
                         self.assertEqual(str(audio.tags['TIT2']), track.title)
                         self.assertTrue((work / 'match.json').is_file())
+
+    def test_video_platforms_prepare_and_save_real_mp4(self):
+        ffmpeg = ROOT / 'macos/bin/ffmpeg'
+        if not ffmpeg.is_file():
+            self.skipTest('FFmpeg is required for MP4 integration')
+        import yt_dlp
+        info = dict(id='BaW_jenozKc', title='Sample Video', channel='Example', duration=2)
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            clip = base / 'clip.mp4'
+            subprocess.run([
+                str(ffmpeg), '-v', 'error',
+                '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=15:duration=1',
+                '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
+                '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+                '-c:a', 'aac', '-b:a', '128k',
+                '-movflags', '+faststart', str(clip),
+            ], check=True)
+            seen_formats = []
+            class Extractor:
+                def __init__(self, opts):
+                    self.opts = opts
+                    seen_formats.append(opts.get('format'))
+                def __enter__(self): return self
+                def __exit__(self, *args): pass
+                def extract_info(self, url, download=True):
+                    return {**info, 'requested_downloads': [{'filepath': str(clip)}]}
+            video_urls = [URLS[0][0], URLS[2][0], URLS[4][0], URLS[7][0]]
+            for i, url in enumerate(video_urls):
+                work = base / f'v{i}'; work.mkdir()
+                with self.subTest(url=url), patch.object(yt_dlp, 'YoutubeDL', Extractor), patch.object(D, 'options', return_value={}):
+                    ready = D.download(url, work / 'ready', work, ffmpeg, media_format='mp4', quality='720')
+                    self.assertTrue(ready.is_file())
+                    self.assertEqual(ready.suffix, '.mp4')
+                    D.validate_mp4(ready)
+                    target = work / 'saved.mp4'
+                    D.save_prepared(ready, target, work)
+                    self.assertEqual(ready.read_bytes(), target.read_bytes())
+            self.assertTrue(all(f and 'height<=720' in f for f in seen_formats))
 
 
 if __name__ == '__main__':

@@ -30,11 +30,51 @@ def status(work: Path, text: str) -> None:
     atomic_text(work / 'status.txt', clean_line(text)[:500])
 
 
+VIDEO_QUALITIES = ('best', '1080', '720', '480', '360')
+
+
+def normalize_media_format(fmt: str | None) -> str:
+    return 'mp4' if str(fmt or '').lower() == 'mp4' else 'mp3'
+
+
+def normalize_quality(quality: str | None) -> str:
+    q = str(quality or 'best').lower().removesuffix('p')
+    return q if q in VIDEO_QUALITIES else 'best'
+
+
+def mp4_format_selector(quality: str, social: bool = False) -> str:
+    q = normalize_quality(quality)
+    if q == 'best':
+        if social:
+            return (
+                'best[protocol=https][ext=mp4]/best[protocol=http][ext=mp4]/'
+                'bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/'
+                'bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best'
+            )
+        return (
+            'bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/'
+            'bestvideo[ext=mp4]+bestaudio[ext=m4a]/'
+            'best[ext=mp4]/bestvideo+bestaudio/best'
+        )
+    if social:
+        return (
+            f'best[protocol=https][ext=mp4][height<={q}]/best[protocol=http][ext=mp4][height<={q}]/'
+            f'bestvideo[height<={q}][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/'
+            f'bestvideo[height<={q}][ext=mp4]+bestaudio[ext=m4a]/'
+            f'best[height<={q}][ext=mp4]/bestvideo[height<={q}]+bestaudio/best[height<={q}]/best'
+        )
+    return (
+        f'bestvideo[height<={q}][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/'
+        f'bestvideo[height<={q}][ext=mp4]+bestaudio[ext=m4a]/'
+        f'best[height<={q}][ext=mp4]/bestvideo[height<={q}]+bestaudio/best[height<={q}]/best'
+    )
+
+
 def validate_url(url: str) -> str:
     parsed = urllib.parse.urlsplit(url)
     host = (parsed.hostname or '').lower().removeprefix('www.')
     if parsed.scheme != 'https' or parsed.username or parsed.password or parsed.port not in (None, 443):
-        raise ValueError('Enganxa un enllaç HTTPS de YouTube, X, Instagram o Spotify.')
+        raise ValueError('Enganxa un enllaç HTTPS de YouTube, X, Instagram, TikTok o Spotify.')
     path = parsed.path
     if host == 'open.spotify.com':
         import SpotifyMatch
@@ -51,7 +91,12 @@ def validate_url(url: str) -> str:
         return 'media'
     if host in ('instagram.com', 'm.instagram.com') and re.match(r'^/(p|reel|reels|stories)/[^/]+', path):
         return 'media'
-    raise ValueError('Fes servir l’enllaç directe d’un vídeo de YouTube, X, Instagram o Spotify.')
+    if host in ('tiktok.com', 'm.tiktok.com'):
+        if re.match(r'^/@[^/]+/(video|photo)/\d+', path) or re.match(r'^/(t|v|video)/[A-Za-z0-9_-]+', path):
+            return 'media'
+    if host in ('vm.tiktok.com', 'vt.tiktok.com') and re.match(r'^/[A-Za-z0-9_-]+/?$', path):
+        return 'media'
+    raise ValueError('Fes servir l’enllaç directe d’un vídeo de YouTube, X, Instagram, TikTok o Spotify.')
 
 
 def configure_windows_network() -> None:
@@ -89,9 +134,10 @@ def instagram_session(work: Path, url: str) -> str | None:
     return cookie
 
 
-def options(work: Path, url: str, qjs: Path | None = None) -> dict:
+def options(work: Path, url: str, qjs: Path | None = None, media_format: str = 'mp3') -> dict:
     configure_windows_network()
     cookie = instagram_session(work, url)
+    is_video = normalize_media_format(media_format) == 'mp4'
     from yt_dlp import YoutubeDL
     class Logger:
         def debug(self, message):
@@ -108,21 +154,25 @@ def options(work: Path, url: str, qjs: Path | None = None) -> dict:
             return
         LAST_PROGRESS = now
         if data['status'] == 'finished':
-            status(work, 'Preparant l’àudio…')
+            status(work, 'Preparant el vídeo…' if is_video else 'Preparant l’àudio…')
         elif data['status'] == 'downloading':
             total = data.get('total_bytes') or data.get('total_bytes_estimate')
-            status(work, f"Descarregant… {data.get('downloaded_bytes', 0) / total:.0%}" if total else 'Descarregant àudio…')
+            label = 'Descarregant vídeo…' if is_video else 'Descarregant àudio…'
+            status(work, f"Descarregant… {data.get('downloaded_bytes', 0) / total:.0%}" if total else label)
     opts = {
         'quiet': True, 'no_warnings': True, 'logger': Logger(),
         'noplaylist': True, 'playlist_items': '1', 'skip_download': False,
         'format': 'bestaudio/best', 'windowsfilenames': True,
         'outtmpl': str(work / 'media' / 'source.%(ext)s'),
         'socket_timeout': 20, 'retries': 3, 'fragment_retries': 3, 'extractor_retries': 3,
+        'concurrent_fragment_downloads': 8,
         'cachedir': False, 'progress_hooks': [progress], 'compat_opts': set(),
         'js_runtimes': {'quickjs': {'path': str(qjs or ROOT.parent / 'bin' / 'qjs')}},
         'overwrites': False,
         'match_filter': lambda info, incomplete=False: 'Aquest directe encara no s’ha acabat. Torna-ho a provar quan el vídeo estigui publicat.' if info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming') else None,
     }
+    if is_video:
+        opts['merge_output_format'] = 'mp4'
     if cookie:
         opts['cookiefile'] = cookie
         import BrowserLogin
@@ -132,14 +182,15 @@ def options(work: Path, url: str, qjs: Path | None = None) -> dict:
     return opts
 
 
-def publish(source: Path, output: Path, title: str, work: Path) -> Path:
+def publish(source: Path, output: Path, title: str, work: Path, ext: str = '.mp3') -> Path:
     output.mkdir(parents=True, exist_ok=True)
-    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', title).strip(' .') or 'Àudio'
+    default_name = 'Vídeo' if ext == '.mp4' else 'Àudio'
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', title).strip(' .') or default_name
     directory_units = len(str(output.absolute()).encode('utf-16-le')) // 2
     name_budget = min(120, 235 - directory_units - 16)
     if name_budget < 8:
         raise ValueError('La carpeta temporal és massa llarga per al convertidor. Tria una ubicació més curta.')
-    stem = stem.encode('utf-16-le')[:name_budget * 2].decode('utf-16-le', errors='ignore').rstrip(' .') or 'Àudio'
+    stem = stem.encode('utf-16-le')[:name_budget * 2].decode('utf-16-le', errors='ignore').rstrip(' .') or default_name
     if stem.split('.')[0].upper() in {'CON','PRN','AUX','NUL',*(f'COM{i}' for i in range(1,10)),*(f'LPT{i}' for i in range(1,10))}:
         stem = '_' + stem
     fd, part = tempfile.mkstemp(prefix='.audio-mp3-', suffix='.partial', dir=output)
@@ -149,7 +200,7 @@ def publish(source: Path, output: Path, title: str, work: Path) -> Path:
     try:
         shutil.copyfile(source, partial)
         for number in range(1, 10001):
-            target = output / (stem + (f' ({number})' if number > 1 else '') + '.mp3')
+            target = output / (stem + (f' ({number})' if number > 1 else '') + ext)
             try:
                 if os.name == 'nt':
                     os.rename(partial, target)  # On Windows this never replaces an existing file.
@@ -225,8 +276,62 @@ def convert_media(media: Path, converted: Path, ffmpeg: Path, metadata: dict | N
     raise MediaConversionError(message, f'FFmpeg (codi {result.returncode}): {detail or "sense detall addicional"}', kind)
 
 
-def download(url: str, output: Path, work: Path, ffmpeg: Path | None = None, qjs: Path | None = None, *, spotify_track=None) -> Path:
+def convert_video_mp4(media: Path, converted: Path, ffmpeg: Path) -> None:
+    """Fast-path stream-copy remux to MP4; hardware-accelerated fallback only if codecs are incompatible."""
+    flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+    copy_cmd = [
+        str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+        '-i', str(media), '-map', '0:v:0', '-map', '0:a:0?',
+        '-c', 'copy', '-movflags', '+faststart', str(converted),
+    ]
+    result = subprocess.run(copy_cmd, capture_output=True, timeout=3600, creationflags=flags)
+    if not result.returncode and converted.is_file() and converted.stat().st_size > 0:
+        return
+    converted.unlink(missing_ok=True)
+    # Fallback: try fast hardware-accelerated H.264 on macOS Apple Silicon (VideoToolbox), then fast libx264.
+    encoders = []
+    if __import__('sys').platform == 'darwin':
+        encoders.append(['-c:v', 'h264_videotoolbox', '-allow_sw', '1', '-b:v', '5M'])
+    encoders.append(['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22'])
+    for vcodec in encoders:
+        converted.unlink(missing_ok=True)
+        transcode_cmd = [
+            str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+            '-i', str(media), '-map', '0:v:0', '-map', '0:a:0?',
+            *vcodec, '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k',
+            '-movflags', '+faststart', str(converted),
+        ]
+        result = subprocess.run(transcode_cmd, capture_output=True, timeout=3600, creationflags=flags)
+        if not result.returncode and converted.is_file() and converted.stat().st_size > 0:
+            return
+    detail = result.stderr.decode('utf-8', errors='replace').strip()
+    detail = detail.replace(str(media), '[vídeo temporal]').replace(str(converted), '[mp4 temporal]')[-1500:]
+    lower = detail.lower()
+    if 'matches no streams' in lower or 'does not contain any stream' in lower:
+        message, kind = 'El fitxer descarregat no conté cap pista de vídeo.', 'no_video'
+    elif any(word in lower for word in ('no such file', 'error opening input', 'could not open')):
+        message, kind = 'No s’ha pogut obrir o llegir el fitxer de vídeo.', 'input'
+    elif any(word in lower for word in ('permission denied', 'no space left', 'access is denied', 'error opening output')):
+        message, kind = 'No s’ha pogut escriure el vídeo MP4.', 'output'
+    else:
+        message, kind = 'No s’ha pogut preparar aquest vídeo en format MP4.', 'conversion'
+    raise MediaConversionError(message, f'FFmpeg (codi {result.returncode}): {detail or "sense detall addicional"}', kind)
+
+
+def download(
+    url: str,
+    output: Path,
+    work: Path,
+    ffmpeg: Path | None = None,
+    qjs: Path | None = None,
+    *,
+    spotify_track=None,
+    media_format: str = 'mp3',
+    quality: str = 'best',
+) -> Path:
     from yt_dlp import YoutubeDL
+    fmt = normalize_media_format(media_format)
+    qual = normalize_quality(quality)
     status(work, 'Connectant amb el servei…')
     host = (urllib.parse.urlsplit(url).hostname or '').lower()
     if host == 'open.spotify.com':
@@ -246,32 +351,44 @@ def download(url: str, output: Path, work: Path, ffmpeg: Path | None = None, qjs
             'channel': chosen.get('channel') or chosen.get('uploader'),
         }, ensure_ascii=False))
         atomic_text(work / 'match.txt', clean_line('YouTube · ' + track.name)[:300])
-        return download(target, output, work, ffmpeg, qjs, spotify_track=track)
+        return download(target, output, work, ffmpeg, qjs, spotify_track=track, media_format='mp3')
+    ffmpeg_bin = ffmpeg or ROOT.parent / 'bin' / 'ffmpeg'
+    is_video = fmt == 'mp4'
+    ext = '.mp4' if is_video else '.mp3'
     if host.endswith('instagram.com') and urllib.parse.urlsplit(url).path.startswith('/stories/'):
         instagram_session(work, url)
         import BrowserMedia
         media, title = BrowserMedia.instagram_story(url, work, lambda message: status(work, message))
-        converted = work / 'converted.mp3'
+        converted = work / ('converted' + ext)
         validate_mp4(media)
-        convert_media(media, converted, ffmpeg or ROOT.parent / 'bin' / 'ffmpeg')
-        destination = publish(converted, output, title, work)
+        if is_video:
+            status(work, 'Preparant el vídeo MP4…')
+            convert_video_mp4(media, converted, ffmpeg_bin)
+        else:
+            convert_media(media, converted, ffmpeg_bin)
+        destination = publish(converted, output, title, work, ext=ext)
         atomic_text(work / 'result.txt', 'OK\n' + str(destination))
-        status(work, 'Àudio preparat. Ja el pots descarregar.')
+        status(work, 'Vídeo preparat. Ja el pots descarregar.' if is_video else 'Àudio preparat. Ja el pots descarregar.')
         return destination
-    social = host.endswith(('x.com', 'twitter.com', 'instagram.com'))
-    selectors = ['best[protocol=https][ext=mp4]/best[protocol=http][ext=mp4]/bestaudio/best', 'bestaudio/best'] if social else ['bestaudio/best']
+    social = host.endswith(('x.com', 'twitter.com', 'instagram.com', 'tiktok.com'))
+    if is_video:
+        primary = mp4_format_selector(qual, social=social)
+        selectors = [primary, 'best[ext=mp4]/bestvideo+bestaudio/best']
+    else:
+        selectors = ['best[protocol=https][ext=mp4]/best[protocol=http][ext=mp4]/bestaudio/best', 'bestaudio/best'] if social else ['bestaudio/best']
     attempt_errors = []
     for attempt, selector in enumerate(selectors):
         if attempt:
-            status(work, 'Provant un altre format d’àudio…')
+            status(work, 'Provant un altre format de vídeo…' if is_video else 'Provant un altre format d’àudio…')
             (work / 'session.txt').unlink(missing_ok=True)
             shutil.rmtree(work / 'media', ignore_errors=True)
             (work / 'converted.mp3').unlink(missing_ok=True)
-        opts = options(work, url, qjs)
+            (work / 'converted.mp4').unlink(missing_ok=True)
+        opts = options(work, url, qjs, media_format=fmt)
         opts['format'] = selector
         if host.endswith(('x.com', 'twitter.com')):
             opts['http_chunk_size'] = 1024 * 1024
-        opts['ffmpeg_location'] = str(ffmpeg or ROOT.parent / 'bin' / 'ffmpeg')
+        opts['ffmpeg_location'] = str(ffmpeg_bin)
         with YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
             if info and 'entries' in info:
@@ -290,24 +407,30 @@ def download(url: str, output: Path, work: Path, ffmpeg: Path | None = None, qjs
             header = response_file.read(512).lstrip(b'\xef\xbb\xbf \t\r\n').lower()
         if not header or header.startswith((b'<html', b'<!doctype html')):
             raise ValueError('El servei o la xarxa ha retornat una pàgina de bloqueig en lloc del vídeo.')
-        status(work, 'Convertint l’àudio…')
-        converted = work / 'converted.mp3'
+        status(work, 'Preparant el vídeo MP4…' if is_video else 'Convertint l’àudio…')
+        converted = work / ('converted' + ext)
         try:
             validate_mp4(media)
-            metadata = None if spotify_track is None else {
-                'title': spotify_track.title, 'artist': ', '.join(spotify_track.artists),
-                'comment': 'Àudio de YouTube. Referència Spotify: ' + spotify_track.url + ' | Font: ' + url,
-            }
-            convert_media(media, converted, ffmpeg or ROOT.parent / 'bin' / 'ffmpeg', metadata)
+            if is_video:
+                convert_video_mp4(media, converted, ffmpeg_bin)
+            else:
+                metadata = None if spotify_track is None else {
+                    'title': spotify_track.title, 'artist': ', '.join(spotify_track.artists),
+                    'comment': 'Àudio de YouTube. Referència Spotify: ' + spotify_track.url + ' | Font: ' + url,
+                }
+                convert_media(media, converted, ffmpeg_bin, metadata)
         except MediaConversionError as error:
             recovered = False
             if error.kind != 'output' and host.endswith(('x.com', 'twitter.com')) and attempt == 0 and info.get('url', '').startswith('https://') and info.get('protocol') in ('http', 'https'):
                 try:
                     import BrowserMedia
-                    (work / 'converted.mp3').unlink(missing_ok=True)
+                    converted.unlink(missing_ok=True)
                     BrowserMedia.public_media(info['url'], media, work, lambda message: status(work, message))
                     validate_mp4(media)
-                    convert_media(media, converted, ffmpeg or ROOT.parent / 'bin' / 'ffmpeg')
+                    if is_video:
+                        convert_video_mp4(media, converted, ffmpeg_bin)
+                    else:
+                        convert_media(media, converted, ffmpeg_bin)
                     recovered = True
                 except Exception as browser_error:
                     error = MediaConversionError(error.user_message, f'{error}; alternativa de navegador: {clean_line(str(browser_error))[:400]}', error.kind)
@@ -319,19 +442,20 @@ def download(url: str, output: Path, work: Path, ffmpeg: Path | None = None, qjs
                 if attempt + 1 < len(selectors) and error.kind != 'output':
                     continue
                 raise MediaConversionError(error.user_message, ' | '.join(attempt_errors), error.kind) from error
-        destination = publish(converted, output, clean_line(spotify_track.name if spotify_track is not None else info.get('title', media.stem)), work)
+        destination = publish(converted, output, clean_line(spotify_track.name if spotify_track is not None else info.get('title', media.stem)), work, ext=ext)
         atomic_text(work / 'result.txt', 'OK\n' + str(destination))
-        status(work, 'Àudio preparat. Ja el pots descarregar.')
+        status(work, 'Vídeo preparat. Ja el pots descarregar.' if is_video else 'Àudio preparat. Ja el pots descarregar.')
         return destination
-    raise ValueError('No s’ha pogut obtenir una pista d’àudio vàlida.')
+    raise ValueError('No s’ha pogut obtenir un vídeo vàlid.' if is_video else 'No s’ha pogut obtenir una pista d’àudio vàlida.')
 
 
 def save_prepared(source: Path, target: Path, work: Path) -> Path:
+    is_video = source.suffix.lower() == '.mp4'
     if not source.is_file():
-        raise ValueError('L’àudio preparat ja no està disponible. Torna’l a convertir.')
+        raise ValueError('El vídeo preparat ja no està disponible. Torna’l a preparar.' if is_video else 'L’àudio preparat ja no està disponible. Torna’l a convertir.')
     if source.resolve() == target.resolve():
         raise ValueError('Tria una carpeta fora dels fitxers temporals de l’app.')
-    status(work, 'Desant l’àudio…')
+    status(work, 'Desant el vídeo…' if is_video else 'Desant l’àudio…')
     fd, name = tempfile.mkstemp(prefix='.audio-mp3-', suffix='.partial', dir=target.parent)
     os.close(fd)
     partial = Path(name)
@@ -380,6 +504,8 @@ def main() -> int:
     parser.add_argument('source')
     parser.add_argument('output', type=Path)
     parser.add_argument('work', type=Path)
+    parser.add_argument('--format', dest='media_format', choices=['mp3', 'mp4'], default='mp3')
+    parser.add_argument('--quality', default='best')
     args = parser.parse_args()
     work = args.work
     work.mkdir(parents=True, exist_ok=True)
@@ -395,7 +521,7 @@ def main() -> int:
             atomic_text(work / 'result.txt', 'AUTH\nInstagram connectat.')
         elif args.mode == 'native-media':
             from native_media import prepare
-            prepare(Path(args.source), args.output, work)
+            prepare(Path(args.source), args.output, work, media_format=args.media_format)
         elif args.mode == 'logout':
             import sys
             if str(ROOT) not in sys.path:
@@ -414,7 +540,7 @@ def main() -> int:
             save_prepared(Path(args.source), args.output, work)
         else:
             validate_url(args.source.strip())
-            download(args.source.strip(), args.output, work)
+            download(args.source.strip(), args.output, work, media_format=args.media_format, quality=args.quality)
         return 0
     except Exception as error:
         detail = re.sub(r'\x1b\[[0-9;]*m', '', clean_line(str(error)))[:1800]
@@ -431,6 +557,7 @@ def main() -> int:
         (work / 'session.txt').unlink(missing_ok=True)
         shutil.rmtree(work / 'media', ignore_errors=True)
         (work / 'converted.mp3').unlink(missing_ok=True)
+        (work / 'converted.mp4').unlink(missing_ok=True)
 
 
 if __name__ == '__main__':

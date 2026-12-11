@@ -6,6 +6,7 @@ HOSTS = (
     ('x.com', 'twitter.com', 'mobile.twitter.com', 'm.twitter.com'),
     ('instagram.com', 'm.instagram.com'),
     ('open.spotify.com',),
+    ('tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com'),
 )
 
 

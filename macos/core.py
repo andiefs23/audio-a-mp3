@@ -66,13 +66,24 @@ class Row:
     retry_url: str = ''
     log: object = None
     native_pending: bool = False
+    media_format: str = 'mp3'
+    quality: str = 'best'
 
     @property
     def busy(self):
         return self.process is not None or self.native_pending
 
     def state(self):
-        return dict(busy=self.busy, ready=bool(self.ready), message=self.message, error=bool(self.error))
+        ready_fmt = Path(self.ready).suffix.lstrip('.').lower() if self.ready else ''
+        return dict(
+            busy=self.busy,
+            ready=bool(self.ready),
+            readyFormat=ready_fmt,
+            format=self.media_format,
+            quality=self.quality,
+            message=self.message,
+            error=bool(self.error),
+        )
 
     def clean(self):
         if self.work:
@@ -90,9 +101,13 @@ class Row:
             if path.name.startswith('.audio-mp3-') and path.suffix == '.partial':
                 path.unlink(missing_ok=True)
 
-    def start(self, mode, source='', output=None):
+    def start(self, mode, source='', output=None, media_format=None, quality=None):
         if self.busy:
             return
+        if media_format in ('mp3', 'mp4'):
+            self.media_format = media_format
+        if quality is not None:
+            self.quality = str(quality)
         if mode == 'prepare':
             self.clean()
         if not self.work:
@@ -102,9 +117,22 @@ class Row:
             (self.work / name).unlink(missing_ok=True)
         self.mode, self.error = mode, ''
         self.log = (self.work / 'worker.log').open('wb')
+        is_video = (Path(str(source)).suffix.lower() == '.mp4') if mode == 'save' else (self.media_format == 'mp4')
         try:
-            self.process = subprocess.Popen([sys.executable, '-I', str(self.root / 'worker.py'), mode, str(source), str(output or self.work / 'ready'), str(self.work)], stdout=self.log, stderr=self.log, start_new_session=True)
-            self.message = 'Desant l’àudio…' if mode == 'save' else 'Obrint Instagram…' if mode.startswith('login') else 'Desconnectant Instagram…' if mode == 'logout' else 'Preparant l’àudio…'
+            cmd = [
+                sys.executable, '-I', str(self.root / 'worker.py'),
+                mode, str(source), str(output or self.work / 'ready'), str(self.work),
+                '--format', self.media_format, '--quality', self.quality,
+            ]
+            self.process = subprocess.Popen(cmd, stdout=self.log, stderr=self.log, start_new_session=True)
+            if mode == 'save':
+                self.message = 'Desant el vídeo…' if is_video else 'Desant l’àudio…'
+            elif mode.startswith('login'):
+                self.message = 'Obrint Instagram…'
+            elif mode == 'logout':
+                self.message = 'Desconnectant Instagram…'
+            else:
+                self.message = 'Preparant el vídeo…' if is_video else 'Preparant l’àudio…'
         except OSError as error:
             self.error, self.message = str(error), 'No s’ha pogut iniciar l’operació.'
             self.log.close()
@@ -138,12 +166,13 @@ class Row:
         result = text(self.work / 'result.txt', 65536)
         kind, _, body = result.partition('\n')
         if kind == 'OK' and Path(body).is_file():
+            is_video = Path(body).suffix.lower() == '.mp4'
             if self.mode == 'save':
                 self.saved = body
-                self.message = 'Operació completada. Àudio desat.'
+                self.message = 'Operació completada. Vídeo desat.' if is_video else 'Operació completada. Àudio desat.'
                 return ('saved', body)
             self.ready = body
-            self.message = 'Àudio preparat. Ja el pots descarregar.'
+            self.message = 'Vídeo preparat. Ja el pots descarregar.' if is_video else 'Àudio preparat. Ja el pots descarregar.'
         elif kind == 'AUTH':
             self.auth_needed = False
             self.message = 'Instagram connectat.'

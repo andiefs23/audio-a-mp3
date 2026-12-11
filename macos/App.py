@@ -92,7 +92,7 @@ class Controller(NSObject):
     @objc.python_method
     def setup(self):
         self.files = LocalFiles(ROOT / 'bin/ffmpeg')
-        self.rows = [Row(ROOT, i) for i in range(4)]
+        self.rows = [Row(ROOT, i) for i in range(5)]
         self.instagram = None
         self.ready = False
         self.opened_at = time.monotonic()
@@ -164,7 +164,7 @@ class Controller(NSObject):
         return box.runModal()
 
     def showAbout_(self, sender):
-        self.alert('Àudio a MP3 · Apple Silicon', 'Versió 4.5-mac. Àudios, vídeos i enllaços a MP3. Interfície Bw3Cat. Aquesta edició encara necessita validació en un Mac real.')
+        self.alert('Àudio a MP3 · Apple Silicon', 'Versió 4.5-mac. Àudios a MP3 i vídeos a MP4 (YouTube, X, Instagram, TikTok i Spotify).')
 
     @objc.python_method
     def js(self, script):
@@ -249,14 +249,19 @@ class Controller(NSObject):
                         row.message = str(error)
                         row.error = str(error)
                     else:
+                        media_format = 'mp4' if payload.get('format') == 'mp4' and index != 3 else 'mp3'
+                        quality = str(payload.get('quality') or 'best')
                         row.auth_needed = False
                         row.retry_url = url
-                        self.start_prepare(index, url)
+                        row.media_format = media_format
+                        row.quality = quality
+                        self.start_prepare(index, url, media_format, quality)
             elif action == 'download' and row.ready and not row.busy:
+                is_video = Path(row.ready).suffix.lower() == '.mp4'
                 panel = A.NSSavePanel.savePanel()
-                panel.setTitle_('Descarrega l’àudio')
+                panel.setTitle_('Desa el vídeo' if is_video else 'Descarrega l’àudio')
                 panel.setNameFieldStringValue_(Path(row.ready).name)
-                panel.setAllowedFileTypes_(['mp3'])
+                panel.setAllowedFileTypes_(['mp4'] if is_video else ['mp3'])
                 panel.setCanCreateDirectories_(True)
                 panel.setDirectoryURL_(NSURL.fileURLWithPath_(str(Path.home() / 'Downloads')))
                 if panel.runModal() == A.NSModalResponseOK:
@@ -266,12 +271,14 @@ class Controller(NSObject):
         self.render()
 
     @objc.python_method
-    def start_prepare(self, index, url):
+    def start_prepare(self, index, url, media_format='mp3', quality='best'):
         from urllib.parse import urlsplit
         if index == 2 and urlsplit(url).path.startswith('/stories/'):
+            self.rows[index].media_format = media_format
+            self.rows[index].quality = quality
             self.instagram_service().story(url)
         else:
-            self.rows[index].start('prepare', url)
+            self.rows[index].start('prepare', url, media_format=media_format, quality=quality)
 
     def tick_(self, timer):
         try:
@@ -311,7 +318,7 @@ class Controller(NSObject):
             if event and event[0] == 'saved':
                 self.reveal(event[1])
             elif event and event[0] == 'auth' and event[1]:
-                self.start_prepare(row.number, event[1])
+                self.start_prepare(row.number, event[1], row.media_format, row.quality)
         self.render()
 
     def applicationShouldTerminateAfterLastWindowClosed_(self, application):
