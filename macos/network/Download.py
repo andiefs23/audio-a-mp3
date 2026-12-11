@@ -58,14 +58,14 @@ def mp4_format_selector(quality: str, social: bool = False) -> str:
 
 
 def mp4_format_sort(quality: str) -> list[str]:
-    """Always prioritize highest resolution first, then fast-remux MP4/M4A containers."""
+    """Prioritize requested resolution first; prefer QuickTime-native H.264, then fast-decode VP9, and AAC audio."""
     q = normalize_quality(quality)
     if q == 'best':
-        return ['res', 'ext:mp4:m4a']
+        return ['res', 'vcodec:avc', 'vcodec:vp9', 'acodec:mp4a', 'ext:mp4:m4a']
     height = int(q)
     if height > 1080:
-        return [f'res:{height}', 'ext:mp4:m4a']
-    return [f'res:{height}', 'ext:mp4:m4a', 'vcodec:avc']
+        return [f'res:{height}', 'vcodec:vp9', 'acodec:mp4a', 'ext:mp4:m4a']
+    return [f'res:{height}', 'ext:mp4:m4a', 'vcodec:avc', 'acodec:mp4a']
 
 
 def extract_available_qualities(formats: list[dict] | None) -> list[int]:
@@ -339,35 +339,99 @@ def convert_media(media: Path, converted: Path, ffmpeg: Path, metadata: dict | N
     raise MediaConversionError(message, f'FFmpeg (codi {result.returncode}): {detail or "sense detall addicional"}', kind)
 
 
-def mux_video_audio_mp4(video: Path, audio: Path | None, converted: Path, ffmpeg: Path) -> None:
-    """Single-pass stream-copy mux (video + optional audio) to faststart MP4; hardware fallback only if needed."""
+def is_quicktime_video_codec(vcodec: str | None) -> bool:
+    if not vcodec:
+        return True
+    v = vcodec.lower()
+    return v.startswith(('avc', 'h264', 'hvc1', 'hev1', 'hevc', 'h265'))
+
+
+def is_quicktime_audio_codec(acodec: str | None) -> bool:
+    if not acodec or acodec.lower() == 'none':
+        return True
+    a = acodec.lower()
+    return a.startswith(('mp4a', 'aac', 'alac', 'mp3'))
+
+
+def run_ffmpeg_with_progress(cmd: list[str], work: Path | None, duration: float, label: str, flags: int) -> tuple[int, str]:
+    """Run FFmpeg and report live percentage progress when duration is known."""
+    if not work or not duration or duration <= 0:
+        res = subprocess.run(cmd, capture_output=True, timeout=3600, creationflags=flags)
+        return res.returncode, res.stderr.decode('utf-8', errors='replace').strip()
+    full_cmd = cmd[:-1] + ['-progress', 'pipe:1', '-nostats', cmd[-1]]
+    proc = subprocess.Popen(full_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace', creationflags=flags)
+    last_update = 0.0
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if line.startswith('out_time_us='):
+                try:
+                    us = int(line.split('=', 1)[1].strip())
+                    now = time.monotonic()
+                    if now - last_update >= 0.3:
+                        last_update = now
+                        pct = min(0.99, max(0.0, (us / 1_000_000.0) / duration))
+                        status(work, f'{label} {pct:.0%}')
+                except ValueError:
+                    pass
+        _, err = proc.communicate(timeout=3600)
+        return proc.returncode, (err or '').strip()
+    except Exception:
+        proc.kill()
+        proc.wait()
+        raise
+
+
+def mux_video_audio_mp4(
+    video: Path,
+    audio: Path | None,
+    converted: Path,
+    ffmpeg: Path,
+    *,
+    vcodec_hint: str | None = None,
+    acodec_hint: str | None = None,
+    work: Path | None = None,
+    duration: float = 0.0,
+) -> None:
+    """Fast stream-copy mux when QuickTime-compatible; hardware VideoToolbox H.264 encode for AV1/VP9."""
     flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
     inputs = ['-i', str(video)] + (['-i', str(audio)] if audio else [])
     maps = ['-map', '0:v:0', '-map', '1:a:0'] if audio else ['-map', '0:v:0', '-map', '0:a:0?']
-    copy_cmd = [
-        str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
-        *inputs, *maps, '-c', 'copy', '-movflags', '+faststart', str(converted),
-    ]
-    result = subprocess.run(copy_cmd, capture_output=True, timeout=3600, creationflags=flags)
-    if not result.returncode and converted.is_file() and converted.stat().st_size > 0:
-        return
-    converted.unlink(missing_ok=True)
+
+    qt_video = is_quicktime_video_codec(vcodec_hint)
+    qt_audio = is_quicktime_audio_codec(acodec_hint)
+
+    if qt_video and qt_audio:
+        copy_cmd = [
+            str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+            *inputs, *maps, '-c', 'copy', '-movflags', '+faststart', str(converted),
+        ]
+        result = subprocess.run(copy_cmd, capture_output=True, timeout=3600, creationflags=flags)
+        if not result.returncode and converted.is_file() and converted.stat().st_size > 0:
+            return
+        converted.unlink(missing_ok=True)
+
+    # Video needs QuickTime-compatible H.264 encoding (e.g. YouTube 4K VP9/AV1) or stream copy failed.
+    audio_args = ['-c:a', 'copy'] if qt_audio else ['-c:a', 'aac', '-b:a', '192k']
     encoders = []
     if __import__('sys').platform == 'darwin':
-        encoders.append(['-c:v', 'h264_videotoolbox', '-allow_sw', '1', '-b:v', '8M'])
-    encoders.append(['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22'])
+        encoders.append(['-c:v', 'h264_videotoolbox', '-q:v', '68', '-allow_sw', '1'])
+    encoders.append(['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20'])
+
+    last_code, last_err = 1, ''
     for vcodec in encoders:
         converted.unlink(missing_ok=True)
         transcode_cmd = [
             str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
-            *inputs, *maps, *vcodec, '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k',
+            *inputs, *maps, *vcodec, '-pix_fmt', 'yuv420p', *audio_args,
             '-movflags', '+faststart', str(converted),
         ]
-        result = subprocess.run(transcode_cmd, capture_output=True, timeout=3600, creationflags=flags)
-        if not result.returncode and converted.is_file() and converted.stat().st_size > 0:
+        last_code, last_err = run_ffmpeg_with_progress(
+            transcode_cmd, work, duration, 'Optimitzant vídeo per a QuickTime…', flags
+        )
+        if not last_code and converted.is_file() and converted.stat().st_size > 0:
             return
-    detail = result.stderr.decode('utf-8', errors='replace').strip()
-    detail = detail.replace(str(video), '[vídeo temporal]').replace(str(converted), '[mp4 temporal]')[-1500:]
+    detail = last_err.replace(str(video), '[vídeo temporal]').replace(str(converted), '[mp4 temporal]')[-1500:]
     if audio:
         detail = detail.replace(str(audio), '[àudio temporal]')
     lower = detail.lower()
@@ -379,11 +443,11 @@ def mux_video_audio_mp4(video: Path, audio: Path | None, converted: Path, ffmpeg
         message, kind = 'No s’ha pogut escriure el vídeo MP4.', 'output'
     else:
         message, kind = 'No s’ha pogut preparar aquest vídeo en format MP4.', 'conversion'
-    raise MediaConversionError(message, f'FFmpeg (codi {result.returncode}): {detail or "sense detall addicional"}', kind)
+    raise MediaConversionError(message, f'FFmpeg (codi {last_code}): {detail or "sense detall addicional"}', kind)
 
 
-def convert_video_mp4(media: Path, converted: Path, ffmpeg: Path) -> None:
-    mux_video_audio_mp4(media, None, converted, ffmpeg)
+def convert_video_mp4(media: Path, converted: Path, ffmpeg: Path, *, vcodec_hint: str | None = None, acodec_hint: str | None = None, work: Path | None = None, duration: float = 0.0) -> None:
+    mux_video_audio_mp4(media, None, converted, ffmpeg, vcodec_hint=vcodec_hint, acodec_hint=acodec_hint, work=work, duration=duration)
 
 
 def fast_download_stream(
@@ -521,7 +585,13 @@ def try_fast_mp4_download(info: dict, work: Path, ffmpeg_bin: Path) -> Path | No
 
     status(work, 'Muntant el vídeo MP4…')
     converted = work / 'converted.mp4'
-    mux_video_audio_mp4(video_path, audio_path, converted, ffmpeg_bin)
+    vcodec_hint = vfmt.get('vcodec')
+    acodec_hint = streams[1].get('acodec') if len(streams) == 2 else vfmt.get('acodec')
+    duration = float(info.get('duration') or 0)
+    mux_video_audio_mp4(
+        video_path, audio_path, converted, ffmpeg_bin,
+        vcodec_hint=vcodec_hint, acodec_hint=acodec_hint, work=work, duration=duration,
+    )
     return converted
 
 
@@ -634,7 +704,14 @@ def download(
         try:
             validate_mp4(media)
             if is_video:
-                convert_video_mp4(media, converted, ffmpeg_bin)
+                req_fmts = info.get('requested_formats') or []
+                vcodec_hint = req_fmts[0].get('vcodec') if req_fmts else info.get('vcodec')
+                acodec_hint = req_fmts[1].get('acodec') if len(req_fmts) > 1 else info.get('acodec')
+                convert_video_mp4(
+                    media, converted, ffmpeg_bin,
+                    vcodec_hint=vcodec_hint, acodec_hint=acodec_hint,
+                    work=work, duration=float(info.get('duration') or 0),
+                )
             else:
                 metadata = None if spotify_track is None else {
                     'title': spotify_track.title, 'artist': ', '.join(spotify_track.artists),

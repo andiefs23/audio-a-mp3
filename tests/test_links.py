@@ -72,8 +72,14 @@ class Links(unittest.TestCase):
         self.assertNotIn('avc1', best_sel)
         # Resolution always takes priority so 4K/2K is never capped to 1080p H.264.
         self.assertEqual(D.mp4_format_sort('best')[0], 'res')
-        self.assertEqual(D.mp4_format_sort('2160'), ['res:2160', 'ext:mp4:m4a'])
-        self.assertEqual(D.mp4_format_sort('1080'), ['res:1080', 'ext:mp4:m4a', 'vcodec:avc'])
+        self.assertEqual(D.mp4_format_sort('2160')[0], 'res:2160')
+        self.assertIn('vcodec:vp9', D.mp4_format_sort('2160'))
+        self.assertEqual(D.mp4_format_sort('1080')[0], 'res:1080')
+        self.assertIn('vcodec:avc', D.mp4_format_sort('1080'))
+        self.assertTrue(D.is_quicktime_video_codec('avc1.640028'))
+        self.assertTrue(D.is_quicktime_video_codec('hvc1.1.6.L120.90'))
+        self.assertFalse(D.is_quicktime_video_codec('av01.0.13M.10'))
+        self.assertFalse(D.is_quicktime_video_codec('vp09.00.51.08'))
 
     def test_extract_available_qualities(self):
         formats = [
