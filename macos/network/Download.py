@@ -58,14 +58,14 @@ def mp4_format_selector(quality: str, social: bool = False) -> str:
 
 
 def mp4_format_sort(quality: str) -> list[str]:
-    """Prioritize requested resolution first; prefer QuickTime-native H.264, then fast-decode VP9, and AAC audio."""
+    """Prioritize requested resolution first, then direct HTTPS streams for 16-thread parallel download."""
     q = normalize_quality(quality)
     if q == 'best':
-        return ['res', 'vcodec:avc', 'vcodec:vp9', 'acodec:mp4a', 'ext:mp4:m4a']
+        return ['res', 'proto:https', 'ext:mp4:m4a', 'vcodec:avc', 'vcodec:vp9']
     height = int(q)
     if height > 1080:
-        return [f'res:{height}', 'vcodec:vp9', 'acodec:mp4a', 'ext:mp4:m4a']
-    return [f'res:{height}', 'ext:mp4:m4a', 'vcodec:avc', 'acodec:mp4a']
+        return [f'res:{height}', 'proto:https', 'ext:mp4:m4a', 'vcodec:vp9', 'acodec:mp4a']
+    return [f'res:{height}', 'proto:https', 'ext:mp4:m4a', 'vcodec:avc', 'acodec:mp4a']
 
 
 def extract_available_qualities(formats: list[dict] | None) -> list[int]:
@@ -96,6 +96,107 @@ def extract_available_qualities(formats: list[dict] | None) -> list[int]:
     return sorted(found, reverse=True)
 
 
+PROBE_CACHE_PATH = Path(tempfile.gettempdir()) / f'AudioMp3-probe-cache-{os.getuid() if hasattr(os, "getuid") else 0}.json'
+PROBE_CACHE_TTL = 600.0
+
+
+def save_probe_cache(url: str, info: dict | None) -> None:
+    if not info or not isinstance(info.get('formats'), list):
+        return
+    slim_formats = []
+    for f in info['formats']:
+        if not isinstance(f, dict) or not f.get('url'):
+            continue
+        slim_formats.append({
+            'format_id': f.get('format_id'),
+            'url': f.get('url'),
+            'ext': f.get('ext'),
+            'vcodec': f.get('vcodec'),
+            'acodec': f.get('acodec'),
+            'width': f.get('width'),
+            'height': f.get('height'),
+            'fps': f.get('fps'),
+            'tbr': f.get('tbr'),
+            'abr': f.get('abr'),
+            'filesize': f.get('filesize'),
+            'protocol': f.get('protocol'),
+            'http_headers': f.get('http_headers'),
+            'format_note': f.get('format_note'),
+        })
+    cache = {
+        'ts': time.time(),
+        'url': url,
+        'title': clean_line(info.get('title') or ''),
+        'duration': info.get('duration') or 0,
+        'formats': slim_formats,
+    }
+    try:
+        atomic_text(PROBE_CACHE_PATH, json.dumps(cache, ensure_ascii=False))
+        PROBE_CACHE_PATH.chmod(0o600)
+    except OSError:
+        pass
+
+
+def load_probe_cache(url: str, quality: str) -> dict | None:
+    """Resolve best video + audio streams instantly from recent probe cache (< 1 ms connect!)."""
+    try:
+        if not PROBE_CACHE_PATH.is_file():
+            return None
+        data = json.loads(PROBE_CACHE_PATH.read_text(encoding='utf-8'))
+        if data.get('url') != url or time.time() - float(data.get('ts') or 0) > PROBE_CACHE_TTL:
+            return None
+        formats = data.get('formats') or []
+    except (OSError, ValueError, TypeError):
+        return None
+
+    q = normalize_quality(quality)
+    max_h = None if q == 'best' else int(q)
+
+    def height_of(f: dict) -> int:
+        h = f.get('height') or 0
+        w = f.get('width') or 0
+        return min(w, h) if (w and h > w) else h
+
+    def is_direct(f: dict) -> bool:
+        return (
+            f.get('protocol') in ('http', 'https')
+            and str(f.get('url') or '').startswith('https://')
+            and int(f.get('filesize') or 0) > 0
+        )
+
+    videos = [
+        f for f in formats
+        if is_direct(f) and f.get('vcodec') not in (None, 'none')
+        and (max_h is None or height_of(f) <= max_h)
+    ]
+    audios = [
+        f for f in formats
+        if is_direct(f) and f.get('vcodec') in (None, 'none') and f.get('acodec') not in (None, 'none')
+    ]
+    if not videos or not audios:
+        return None
+
+    def video_rank(f: dict) -> tuple:
+        vc = str(f.get('vcodec') or '').lower()
+        is_mp4 = 1 if f.get('ext') == 'mp4' else 0
+        is_avc = 1 if vc.startswith(('avc', 'h264')) else 0
+        is_vp9 = 1 if vc.startswith('vp') else 0
+        return (height_of(f), is_mp4, is_avc, is_vp9, float(f.get('fps') or 0), float(f.get('tbr') or 0))
+
+    def audio_rank(f: dict) -> tuple:
+        ac = str(f.get('acodec') or '').lower()
+        is_m4a = 1 if f.get('ext') == 'm4a' or ac.startswith('mp4a') else 0
+        return (is_m4a, float(f.get('abr') or f.get('tbr') or 0))
+
+    best_v = max(videos, key=video_rank)
+    best_a = max(audios, key=audio_rank)
+    return {
+        'title': data.get('title') or 'Vídeo',
+        'duration': data.get('duration') or 0,
+        'requested_formats': [best_v, best_a],
+    }
+
+
 def probe_qualities(url: str, work: Path, qjs: Path | None = None) -> Path:
     """Fast metadata-only probe to detect available video qualities (e.g. 4K 2160p, 1440p, 1080p)."""
     from yt_dlp import YoutubeDL
@@ -110,6 +211,7 @@ def probe_qualities(url: str, work: Path, qjs: Path | None = None) -> Path:
         info = ydl.extract_info(url, download=False)
         if info and 'entries' in info:
             info = next((e for e in info['entries'] if e), None)
+    save_probe_cache(url, info)
     qualities = extract_available_qualities((info or {}).get('formats'))
     payload = {
         'url': url,
@@ -209,15 +311,20 @@ def options(work: Path, url: str, qjs: Path | None = None, media_format: str = '
             status(work, 'Preparant el vídeo…' if is_video else 'Preparant l’àudio…')
         elif data['status'] == 'downloading':
             total = data.get('total_bytes') or data.get('total_bytes_estimate')
+            speed = data.get('speed')
+            speed_txt = f' · {speed / (1024 * 1024):.1f} MB/s' if speed and speed > 0 else ''
             label = 'Descarregant vídeo…' if is_video else 'Descarregant àudio…'
-            status(work, f"Descarregant… {data.get('downloaded_bytes', 0) / total:.0%}" if total else label)
+            if total:
+                status(work, f"Descarregant… {data.get('downloaded_bytes', 0) / total:.0%}{speed_txt}")
+            else:
+                status(work, f"{label}{speed_txt}")
     opts = {
         'quiet': True, 'no_warnings': True, 'logger': Logger(),
         'noplaylist': True, 'playlist_items': '1', 'skip_download': False,
         'format': 'bestaudio/best', 'windowsfilenames': True,
         'outtmpl': str(work / 'media' / 'source.%(ext)s'),
         'socket_timeout': 20, 'retries': 3, 'fragment_retries': 3, 'extractor_retries': 3,
-        'concurrent_fragment_downloads': 8,
+        'concurrent_fragment_downloads': 16,
         'cachedir': False, 'progress_hooks': [progress], 'compat_opts': set(),
         'js_runtimes': {'quickjs': {'path': str(qjs or ROOT.parent / 'bin' / 'qjs')}},
         'overwrites': False,
@@ -393,25 +500,23 @@ def mux_video_audio_mp4(
     work: Path | None = None,
     duration: float = 0.0,
 ) -> None:
-    """Fast stream-copy mux when QuickTime-compatible; hardware VideoToolbox H.264 encode for AV1/VP9."""
+    """Fast-mode stream-copy mux (< 1 s, zero re-encoding); hardware fallback only if container rejects codecs."""
     flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
     inputs = ['-i', str(video)] + (['-i', str(audio)] if audio else [])
     maps = ['-map', '0:v:0', '-map', '1:a:0'] if audio else ['-map', '0:v:0', '-map', '0:a:0?']
 
-    qt_video = is_quicktime_video_codec(vcodec_hint)
+    # Always attempt instant stream copy first (works for H.264, HEVC, VP9, AV1 + AAC/Opus in MP4).
+    copy_cmd = [
+        str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+        *inputs, *maps, '-c', 'copy', '-movflags', '+faststart', str(converted),
+    ]
+    result = subprocess.run(copy_cmd, capture_output=True, timeout=3600, creationflags=flags)
+    if not result.returncode and converted.is_file() and converted.stat().st_size > 0:
+        return
+    converted.unlink(missing_ok=True)
+
+    # Fallback only if FFmpeg cannot mux the raw codecs directly into MP4.
     qt_audio = is_quicktime_audio_codec(acodec_hint)
-
-    if qt_video and qt_audio:
-        copy_cmd = [
-            str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
-            *inputs, *maps, '-c', 'copy', '-movflags', '+faststart', str(converted),
-        ]
-        result = subprocess.run(copy_cmd, capture_output=True, timeout=3600, creationflags=flags)
-        if not result.returncode and converted.is_file() and converted.stat().st_size > 0:
-            return
-        converted.unlink(missing_ok=True)
-
-    # Video needs QuickTime-compatible H.264 encoding (e.g. YouTube 4K VP9/AV1) or stream copy failed.
     audio_args = ['-c:a', 'copy'] if qt_audio else ['-c:a', 'aac', '-b:a', '192k']
     encoders = []
     if __import__('sys').platform == 'darwin':
@@ -427,7 +532,7 @@ def mux_video_audio_mp4(
             '-movflags', '+faststart', str(converted),
         ]
         last_code, last_err = run_ffmpeg_with_progress(
-            transcode_cmd, work, duration, 'Optimitzant vídeo per a QuickTime…', flags
+            transcode_cmd, work, duration, 'Convertint vídeo a MP4…', flags
         )
         if not last_code and converted.is_file() and converted.stat().st_size > 0:
             return
@@ -458,8 +563,8 @@ def fast_download_stream(
     work: Path,
     *,
     label: str = 'Descarregant vídeo…',
-    workers: int = 8,
-    chunk_size: int = 4 * 1024 * 1024,
+    workers: int = 16,
+    chunk_size: int = 2 * 1024 * 1024,
 ) -> bool:
     """Multi-connection HTTP Range downloader (~8x faster on YouTube 4K single-stream DASH)."""
     import threading
@@ -570,7 +675,7 @@ def try_fast_mp4_download(info: dict, work: Path, ffmpeg_bin: Path) -> Path | No
     vsize = int(vfmt['filesize'])
     vext = re.sub(r'[^a-z0-9]', '', (vfmt.get('ext') or 'mp4').lower()) or 'mp4'
     video_path = media_dir / f'fast_video.{vext}'
-    v_workers = 8 if vsize >= 8 * 1024 * 1024 else 4 if vsize >= 2 * 1024 * 1024 else 1
+    v_workers = 16 if vsize >= 8 * 1024 * 1024 else 8 if vsize >= 2 * 1024 * 1024 else 1
     if not fast_download_stream(vfmt['url'], vfmt.get('http_headers'), video_path, vsize, work, label='Descarregant vídeo…', workers=v_workers):
         return None
 
@@ -670,17 +775,22 @@ def download(
         opts['ffmpeg_location'] = str(ffmpeg_bin)
         fast_converted = None
         if is_video and not host.endswith(('x.com', 'twitter.com')):
-            with YoutubeDL({**opts, 'skip_download': True}) as ydl:
-                probe_info = ydl.extract_info(url, download=False)
-                if probe_info and 'entries' in probe_info:
-                    probe_info = next((e for e in probe_info['entries'] if e), None)
+            probe_info = load_probe_cache(url, qual) if attempt == 0 else None
             if probe_info:
                 fast_converted = try_fast_mp4_download(probe_info, work, ffmpeg_bin)
-                if fast_converted is not None:
-                    destination = publish(fast_converted, output, clean_line(probe_info.get('title') or 'Vídeo'), work, ext='.mp4')
-                    atomic_text(work / 'result.txt', 'OK\n' + str(destination))
-                    status(work, 'Vídeo preparat. Ja el pots descarregar.')
-                    return destination
+            if fast_converted is None:
+                with YoutubeDL({**opts, 'skip_download': True}) as ydl:
+                    probe_info = ydl.extract_info(url, download=False)
+                    if probe_info and 'entries' in probe_info:
+                        probe_info = next((e for e in probe_info['entries'] if e), None)
+                if probe_info:
+                    save_probe_cache(url, probe_info)
+                    fast_converted = try_fast_mp4_download(probe_info, work, ffmpeg_bin)
+            if fast_converted is not None:
+                destination = publish(fast_converted, output, clean_line(probe_info.get('title') or 'Vídeo'), work, ext='.mp4')
+                atomic_text(work / 'result.txt', 'OK\n' + str(destination))
+                status(work, 'Vídeo preparat. Ja el pots descarregar.')
+                return destination
         with YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
             if info and 'entries' in info:

@@ -1,6 +1,6 @@
-<!doctype html><html lang="ca"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>Àudio a MP3</title><link rel="stylesheet" href="style.css"></head><body>
+<!doctype html><html lang="ca"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self' audiomp3-media:; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>Àudio a MP3</title><link rel="stylesheet" href="style.css"></head><body>
 <header><div class="art"><i></i><i></i><i></i></div><h1>Àudio a MP3</h1><p>El teu àudio, a punt.</p></header>
-<main><nav aria-label="Origen de l’àudio"><button class="tab selected" id="tab-files" aria-selected="true">Arxius</button><button class="tab" id="tab-links" aria-selected="false">Enllaços</button></nav>
+<main><nav aria-label="Seccions de l’app"><button class="tab selected" id="tab-files" aria-selected="true">Arxius</button><button class="tab" id="tab-links" aria-selected="false">Enllaços</button><button class="tab" id="tab-player" aria-selected="false">Reproductor</button></nav>
 <section id="files"><div class="drop" id="drop"><div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><h2>Converteix àudios a MP3</h2><button id="add" class="primary">Afegeix arxius</button><p class="muted">O arrossega els àudios aquí.</p></div><div id="queue" hidden><div class="queue-actions"><button id="add-more" class="primary">Afegeix arxius</button><button id="clear" class="secondary">Buida la llista</button></div><ul id="file-list"></ul></div><div class="file-actions"><button id="file-details" class="secondary" hidden>Detalls</button><button id="reveal" class="secondary" hidden>Mostra a la carpeta</button><button id="file-convert" class="primary" disabled>Converteix a MP3</button></div><p id="file-status" class="status" aria-live="polite"></p></section>
 <section id="links" hidden>
 <article class="card link-card">
@@ -28,7 +28,26 @@
 <div class="entry link-entry"><input id="link-url" type="url" placeholder="Enganxa l’enllaç aquí" spellcheck="false" autocomplete="off" aria-describedby="link-hint"><button id="link-convert" class="primary" disabled>Converteix a MP3</button></div>
 <div class="platform-line" aria-live="polite"><span id="platform-badge" class="platform-badge" hidden><img id="platform-logo" alt=""><span id="platform-name"></span></span><span id="link-hint" class="muted">Reconeixerem la plataforma automàticament.</span></div>
 <p id="spotify-note" class="muted source-note" hidden>Spotify: busquem la mateixa cançó a YouTube. L’àudio es descarrega de YouTube.</p>
-<div class="link-footer"><p id="link-status" class="status" role="status" aria-live="polite"></p><div class="link-buttons"><button id="auth" class="secondary" hidden>Inicia sessió a Instagram</button><button id="link-details" class="secondary" hidden>Detalls</button><button id="link-download" class="primary" hidden>Descarrega MP3</button></div></div>
+<div class="link-footer"><p id="link-status" class="status" role="status" aria-live="polite"></p><div class="link-buttons"><button id="auth" class="secondary" hidden>Inicia sessió a Instagram</button><button id="link-details" class="secondary" hidden>Detalls</button><button id="link-play" class="secondary" hidden>Reprodueix</button><button id="link-download" class="primary" hidden>Descarrega MP3</button></div></div>
 </article>
 <p id="preview-note" class="muted preview-note" hidden>Previsualització de la interfície · Obre l’app de Mac per convertir i desar àudios.</p>
+</section>
+<section id="player" hidden>
+<article class="card player-card">
+  <div id="player-empty" class="player-empty">
+    <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    <h2>Reproductor integrat (4K · MP4 · MP3)</h2>
+    <p class="muted">Reprodueix vídeos 4K (VP9, AV1, H.264) i àudios directament dins l’app sense necessitar QuickTime ni VLC.</p>
+    <button id="player-open" class="primary">Obre un vídeo o àudio</button>
+  </div>
+  <div id="player-stage" class="player-stage" hidden>
+    <div class="player-head">
+      <h2 id="player-title"></h2>
+      <button id="player-open-other" class="secondary">Obre un altre arxiu</button>
+    </div>
+    <div class="player-box">
+      <video id="player-video" controls playsinline></video>
+    </div>
+  </div>
+</article>
 </section></main><script src="platforms.js"></script><script src="app.js"></script></body></html>

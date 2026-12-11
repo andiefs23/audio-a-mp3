@@ -94,6 +94,28 @@ class Links(unittest.TestCase):
         # Portrait Short (1080x1920) should resolve to 1080p, not 1920p.
         self.assertEqual(D.extract_available_qualities([{'vcodec': 'avc1', 'width': 1080, 'height': 1920}]), [1080])
 
+    def test_probe_cache_roundtrip(self):
+        url = 'https://youtu.be/BaW_jenozKc'
+        info = {
+            'title': '4K Test',
+            'duration': 120,
+            'formats': [
+                {'format_id': '315', 'url': 'https://cdn.example/v4k', 'ext': 'webm', 'vcodec': 'vp9', 'acodec': 'none', 'width': 3840, 'height': 2160, 'fps': 60, 'tbr': 20000, 'filesize': 50_000_000, 'protocol': 'https'},
+                {'format_id': '137', 'url': 'https://cdn.example/v1080', 'ext': 'mp4', 'vcodec': 'avc1', 'acodec': 'none', 'width': 1920, 'height': 1080, 'fps': 30, 'tbr': 4000, 'filesize': 10_000_000, 'protocol': 'https'},
+                {'format_id': '140', 'url': 'https://cdn.example/a140', 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a.40.2', 'abr': 128, 'filesize': 2_000_000, 'protocol': 'https'},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            cache_file = Path(td) / 'probe-cache.json'
+            with patch.object(D, 'PROBE_CACHE_PATH', cache_file):
+                D.save_probe_cache(url, info)
+                hit4k = D.load_probe_cache(url, '2160')
+                self.assertIsNotNone(hit4k)
+                self.assertEqual(hit4k['requested_formats'][0]['format_id'], '315')
+                self.assertEqual(hit4k['requested_formats'][1]['format_id'], '140')
+                hit1080 = D.load_probe_cache(url, '1080')
+                self.assertEqual(hit1080['requested_formats'][0]['format_id'], '137')
+
     def test_spotify_rejects_wrong_recordings(self):
         track = S.Track('4cOdK2wGLETKBW3PvgPWqT', 'Example', ('Artist',), 180)
         info = dict(id='BaW_jenozKc', title='Example', channel='Artist - Topic', duration=180)
