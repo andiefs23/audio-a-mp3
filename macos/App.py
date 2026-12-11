@@ -208,8 +208,7 @@ class Controller(NSObject):
         elif action == 'clear':
             self.files.clear()
         elif action == 'convertFiles':
-            self.probe.cancel()
-        self.files.cancel() if self.files.busy else self.files.start()
+            self.files.cancel() if self.files.busy else self.files.start()
         elif action == 'fileDetails':
             self.alert('Detall de l’operació', self.files.error)
         elif action == 'reveal':

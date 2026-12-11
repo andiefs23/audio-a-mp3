@@ -109,6 +109,11 @@ def build_app(identity: str) -> tuple[Path, str]:
     resources = contents / 'Resources'
     macos_dir.mkdir(parents=True, exist_ok=True)
 
+    # 0. Syntax-check all editable Python sources before packaging
+    print('[check] Syntax-checking Python sources...')
+    py_sources = [p for p in SOURCE.rglob('*.py') if 'runtime' not in p.parts]
+    subprocess.run([str(runtime_src / 'bin/python3.13'), '-m', 'py_compile', *[str(p) for p in py_sources]], check=True)
+
     # 1. Copy Info.plist
     (contents / 'Info.plist').write_bytes(info_bytes)
 
