@@ -178,10 +178,13 @@ def load_probe_cache(url: str, quality: str) -> dict | None:
 
     def video_rank(f: dict) -> tuple:
         vc = str(f.get('vcodec') or '').lower()
-        is_mp4 = 1 if f.get('ext') == 'mp4' else 0
+        h = height_of(f)
         is_avc = 1 if vc.startswith(('avc', 'h264')) else 0
         is_vp9 = 1 if vc.startswith('vp') else 0
-        return (height_of(f), is_mp4, is_avc, is_vp9, float(f.get('fps') or 0), float(f.get('tbr') or 0))
+        is_mp4 = 1 if f.get('ext') == 'mp4' else 0
+        # For <=1080p, H.264/MP4 wins (0s copy); for >1080p, VP9 wins over AV1 (faster hardware transcode).
+        codec_pref = (is_avc, is_mp4, is_vp9) if h <= 1080 else (is_avc, is_vp9, is_mp4)
+        return (h, *codec_pref, float(f.get('fps') or 0), float(f.get('tbr') or 0))
 
     def audio_rank(f: dict) -> tuple:
         ac = str(f.get('acodec') or '').lower()
@@ -505,22 +508,25 @@ def mux_video_audio_mp4(
     inputs = ['-i', str(video)] + (['-i', str(audio)] if audio else [])
     maps = ['-map', '0:v:0', '-map', '1:a:0'] if audio else ['-map', '0:v:0', '-map', '0:a:0?']
 
-    # Always attempt instant stream copy first (works for H.264, HEVC, VP9, AV1 + AAC/Opus in MP4).
-    copy_cmd = [
-        str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
-        *inputs, *maps, '-c', 'copy', '-movflags', '+faststart', str(converted),
-    ]
-    result = subprocess.run(copy_cmd, capture_output=True, timeout=3600, creationflags=flags)
-    if not result.returncode and converted.is_file() and converted.stat().st_size > 0:
-        return
-    converted.unlink(missing_ok=True)
-
-    # Fallback only if FFmpeg cannot mux the raw codecs directly into MP4.
+    qt_video = is_quicktime_video_codec(vcodec_hint)
     qt_audio = is_quicktime_audio_codec(acodec_hint)
+
+    # Instant stream copy when video & audio are already QuickTime-compatible (1080p/TikTok/IG/X).
+    if qt_video and qt_audio:
+        copy_cmd = [
+            str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+            *inputs, *maps, '-c', 'copy', '-movflags', '+faststart', str(converted),
+        ]
+        result = subprocess.run(copy_cmd, capture_output=True, timeout=3600, creationflags=flags)
+        if not result.returncode and converted.is_file() and converted.stat().st_size > 0:
+            return
+        converted.unlink(missing_ok=True)
+
+    # Convert 4K/2K VP9/AV1 to QuickTime-native H.264 using Apple Silicon hardware VideoToolbox (-prio_speed 1).
     audio_args = ['-c:a', 'copy'] if qt_audio else ['-c:a', 'aac', '-b:a', '192k']
     encoders = []
     if __import__('sys').platform == 'darwin':
-        encoders.append(['-c:v', 'h264_videotoolbox', '-q:v', '68', '-allow_sw', '1'])
+        encoders.append(['-c:v', 'h264_videotoolbox', '-q:v', '68', '-prio_speed', '1', '-allow_sw', '1'])
     encoders.append(['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20'])
 
     last_code, last_err = 1, ''
@@ -532,7 +538,7 @@ def mux_video_audio_mp4(
             '-movflags', '+faststart', str(converted),
         ]
         last_code, last_err = run_ffmpeg_with_progress(
-            transcode_cmd, work, duration, 'Convertint vídeo a MP4…', flags
+            transcode_cmd, work, duration, 'Convertint vídeo per a QuickTime…', flags
         )
         if not last_code and converted.is_file() and converted.stat().st_size > 0:
             return

@@ -25,7 +25,7 @@ const QUALITY_NAMES = {
 };
 function tab(name) {
   current = name;
-  for (const n of ['files', 'links', 'player']) {
+  for (const n of ['files', 'links']) {
     $(n).hidden = n !== name;
     $('tab-' + n).classList.toggle('selected', n === name);
     $('tab-' + n).setAttribute('aria-selected', String(n === name));
@@ -33,8 +33,6 @@ function tab(name) {
 }
 $('tab-files').onclick = () => tab('files');
 $('tab-links').onclick = () => tab('links');
-$('tab-player').onclick = () => tab('player');
-for (const id of ['player-open', 'player-open-other']) $(id).onclick = () => send('openPlayerFile');
 for (const id of ['add', 'add-more']) $(id).onclick = () => send('add');
 $('clear').onclick = () => send('clear');
 $('file-convert').onclick = () => send('convertFiles');
@@ -119,8 +117,6 @@ function renderLink() {
   $('link-convert').textContent = busy ? 'Atura' : (isVideo ? 'Prepara MP4' : 'Converteix a MP3');
   $('link-convert').disabled = !native || activeIndex < 0;
   const readyIsVideo = row && row.readyFormat === 'mp4';
-  $('link-play').hidden = !(row && row.ready);
-  $('link-play').disabled = busy || !native;
   $('link-download').hidden = !(row && row.ready);
   $('link-download').textContent = readyIsVideo ? 'Descarrega MP4' : 'Descarrega MP3';
   $('link-download').disabled = busy || !native;
@@ -166,7 +162,6 @@ $('link-convert').onclick = () => {
 $('link-url').onkeydown = event => {
   if (event.key === 'Enter' && !$('link-convert').disabled) $('link-convert').click();
 };
-$('link-play').onclick = () => send('playReady', {row: activeIndex});
 $('link-download').onclick = () => send('download', {row: activeIndex});
 $('link-details').onclick = () => send('details', {row: activeIndex});
 $('auth').onclick = () => send('auth');
@@ -189,17 +184,6 @@ window.render = state => {
   $('file-details').hidden = !f.error;
   linkState = state;
   renderLink();
-};
-window.openPlayer = info => {
-  if (!info || !info.src) return;
-  const video = $('player-video');
-  $('player-empty').hidden = true;
-  $('player-stage').hidden = false;
-  $('player-title').textContent = info.title || 'Reproductor';
-  video.src = info.src;
-  video.load();
-  tab('player');
-  video.play().catch(() => {});
 };
 window.nativeDrop = () => tab('files');
 window.dragHighlight = on => $('drop').classList.toggle('dragging', on);
