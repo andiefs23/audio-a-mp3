@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
+import json
 import os
 import shutil
 import signal
@@ -186,6 +187,76 @@ class Row:
             self.error = detail or text(self.work / 'worker.log', 131072)[-3000:] or self.message
             self.auth_needed = kind == 'SIGNIN' or self.mode == 'save-session'
         return None
+
+
+@dataclass
+class QualityProbe:
+    """Lightweight background metadata probe for detecting available video resolutions."""
+    root: Path
+    process: object = None
+    work: Path | None = None
+    url: str = ''
+    qualities: list = field(default_factory=list)
+    loading: bool = False
+    log: object = None
+
+    def state(self):
+        return dict(url=self.url, loading=self.loading, qualities=self.qualities)
+
+    def reset(self):
+        self.cancel()
+        self.url = ''
+        self.qualities = []
+
+    def cancel(self):
+        stop_process(self.process)
+        self.process = None
+        self.loading = False
+        if self.log:
+            self.log.close()
+            self.log = None
+        if self.work:
+            shutil.rmtree(self.work, ignore_errors=True)
+            self.work = None
+
+    def start(self, url: str):
+        if url == self.url and (self.loading or self.qualities):
+            return
+        self.cancel()
+        self.url = url
+        self.qualities = []
+        self.work = Path(tempfile.mkdtemp(prefix='AudioMp3-probe-'))
+        self.work.chmod(0o700)
+        self.log = (self.work / 'probe.log').open('wb')
+        try:
+            cmd = [
+                sys.executable, '-I', str(self.root / 'worker.py'),
+                'probe', url, str(self.work / 'probe.json'), str(self.work),
+            ]
+            self.process = subprocess.Popen(cmd, stdout=self.log, stderr=self.log, start_new_session=True)
+            self.loading = True
+        except OSError:
+            self.cancel()
+
+    def tick(self):
+        if self.process is None or self.process.poll() is None:
+            return
+        self.process = None
+        self.loading = False
+        if self.log:
+            self.log.close()
+            self.log = None
+        try:
+            probe_file = self.work / 'probe.json' if self.work else None
+            if probe_file and probe_file.is_file():
+                data = json.loads(probe_file.read_text(encoding='utf-8'))
+                if data.get('url') == self.url and isinstance(data.get('qualities'), list):
+                    self.qualities = [int(q) for q in data['qualities'] if isinstance(q, int)]
+        except (OSError, ValueError, TypeError):
+            pass
+        if self.work:
+            shutil.rmtree(self.work, ignore_errors=True)
+            self.work = None
 
 
 @dataclass

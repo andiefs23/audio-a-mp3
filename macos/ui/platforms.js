@@ -1,11 +1,11 @@
 (function (root) {
   'use strict';
   const platforms = [
-    {name: 'YouTube', logo: 'assets/youtube-neutral.svg', video: true, hosts: ['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be']},
-    {name: 'X / Twitter', logo: 'assets/x-neutral.svg', video: true, hosts: ['x.com', 'twitter.com', 'mobile.twitter.com', 'm.twitter.com']},
-    {name: 'Instagram', logo: 'assets/instagram-neutral.svg', video: true, hosts: ['instagram.com', 'm.instagram.com']},
-    {name: 'Spotify', logo: 'assets/spotify-neutral.svg', video: false, hosts: ['open.spotify.com']},
-    {name: 'TikTok', logo: 'assets/tiktok-neutral.svg', video: true, hosts: ['tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com']}
+    {name: 'YouTube', logo: 'assets/youtube-logo.svg', video: true, hosts: ['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be']},
+    {name: 'X / Twitter', logo: 'assets/x-logo.svg', video: true, hosts: ['x.com', 'twitter.com', 'mobile.twitter.com', 'm.twitter.com']},
+    {name: 'Instagram', logo: 'assets/instagram-logo.svg', video: true, hosts: ['instagram.com', 'm.instagram.com']},
+    {name: 'Spotify', logo: 'assets/spotify-logo.svg', video: false, hosts: ['open.spotify.com']},
+    {name: 'TikTok', logo: 'assets/tiktok-logo.svg', video: true, hosts: ['tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com']}
   ];
   function detect(value) {
     try {

@@ -30,7 +30,8 @@ def status(work: Path, text: str) -> None:
     atomic_text(work / 'status.txt', clean_line(text)[:500])
 
 
-VIDEO_QUALITIES = ('best', '1080', '720', '480', '360')
+VIDEO_QUALITIES = ('best', '4320', '2160', '1440', '1080', '720', '480', '360')
+STANDARD_HEIGHTS = (4320, 2160, 1440, 1080, 720, 480, 360)
 
 
 def normalize_media_format(fmt: str | None) -> str:
@@ -46,28 +47,79 @@ def mp4_format_selector(quality: str, social: bool = False) -> str:
     q = normalize_quality(quality)
     if q == 'best':
         if social:
-            return (
-                'best[protocol=https][ext=mp4]/best[protocol=http][ext=mp4]/'
-                'bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/'
-                'bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best'
-            )
-        return (
-            'bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/'
-            'bestvideo[ext=mp4]+bestaudio[ext=m4a]/'
-            'best[ext=mp4]/bestvideo+bestaudio/best'
-        )
+            return 'best[protocol=https][ext=mp4]/best[protocol=http][ext=mp4]/bestvideo+bestaudio/best'
+        return 'bestvideo+bestaudio/best'
     if social:
         return (
             f'best[protocol=https][ext=mp4][height<={q}]/best[protocol=http][ext=mp4][height<={q}]/'
-            f'bestvideo[height<={q}][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/'
-            f'bestvideo[height<={q}][ext=mp4]+bestaudio[ext=m4a]/'
-            f'best[height<={q}][ext=mp4]/bestvideo[height<={q}]+bestaudio/best[height<={q}]/best'
+            f'bestvideo[height<={q}]+bestaudio/best[height<={q}]/best'
         )
-    return (
-        f'bestvideo[height<={q}][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/'
-        f'bestvideo[height<={q}][ext=mp4]+bestaudio[ext=m4a]/'
-        f'best[height<={q}][ext=mp4]/bestvideo[height<={q}]+bestaudio/best[height<={q}]/best'
-    )
+    return f'bestvideo[height<={q}]+bestaudio/best[height<={q}]/best'
+
+
+def mp4_format_sort(quality: str) -> list[str]:
+    """Always prioritize highest resolution first, then fast-remux MP4/M4A containers."""
+    q = normalize_quality(quality)
+    if q == 'best':
+        return ['res', 'ext:mp4:m4a']
+    height = int(q)
+    if height > 1080:
+        return [f'res:{height}', 'ext:mp4:m4a']
+    return [f'res:{height}', 'ext:mp4:m4a', 'vcodec:avc']
+
+
+def extract_available_qualities(formats: list[dict] | None) -> list[int]:
+    """Return sorted descending standard video resolutions available in yt-dlp formats."""
+    found: set[int] = set()
+    for fmt in formats or ():
+        if not isinstance(fmt, dict):
+            continue
+        if fmt.get('vcodec') in (None, 'none'):
+            continue
+        tier = None
+        note = str(fmt.get('format_note') or '')
+        m = re.match(r'^(\d{3,4})p', note)
+        if m:
+            raw = int(m.group(1))
+        else:
+            h = fmt.get('height')
+            w = fmt.get('width')
+            if not isinstance(h, int) or h < 144:
+                continue
+            raw = min(w, h) if isinstance(w, int) and h > w else h
+        for std in STANDARD_HEIGHTS:
+            if abs(raw - std) <= max(40, int(std * 0.12)):
+                tier = std
+                break
+        if tier is not None:
+            found.add(tier)
+    return sorted(found, reverse=True)
+
+
+def probe_qualities(url: str, work: Path, qjs: Path | None = None) -> Path:
+    """Fast metadata-only probe to detect available video qualities (e.g. 4K 2160p, 1440p, 1080p)."""
+    from yt_dlp import YoutubeDL
+    opts = options(work, url, qjs, media_format='mp4')
+    opts['skip_download'] = True
+    opts['socket_timeout'] = 12
+    opts['retries'] = 1
+    opts['extractor_retries'] = 1
+    opts.pop('progress_hooks', None)
+    opts.pop('match_filter', None)
+    with YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+        if info and 'entries' in info:
+            info = next((e for e in info['entries'] if e), None)
+    qualities = extract_available_qualities((info or {}).get('formats'))
+    payload = {
+        'url': url,
+        'title': clean_line((info or {}).get('title') or ''),
+        'qualities': qualities,
+    }
+    out = work / 'probe.json'
+    atomic_text(out, json.dumps(payload, ensure_ascii=False))
+    atomic_text(work / 'result.txt', 'OK\n' + str(out))
+    return out
 
 
 def validate_url(url: str) -> str:
@@ -386,6 +438,8 @@ def download(
             (work / 'converted.mp4').unlink(missing_ok=True)
         opts = options(work, url, qjs, media_format=fmt)
         opts['format'] = selector
+        if is_video:
+            opts['format_sort'] = mp4_format_sort(qual)
         if host.endswith(('x.com', 'twitter.com')):
             opts['http_chunk_size'] = 1024 * 1024
         opts['ffmpeg_location'] = str(ffmpeg_bin)
@@ -500,7 +554,7 @@ def friendly_error(detail: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=['prepare', 'save', 'login', 'login-edge', 'login-chrome', 'logout', 'save-session', 'native-media'])
+    parser.add_argument('mode', choices=['prepare', 'save', 'probe', 'login', 'login-edge', 'login-chrome', 'logout', 'save-session', 'native-media'])
     parser.add_argument('source')
     parser.add_argument('output', type=Path)
     parser.add_argument('work', type=Path)
@@ -538,6 +592,9 @@ def main() -> int:
             atomic_text(work / 'result.txt', 'AUTH\nInstagram connectat.')
         elif args.mode == 'save':
             save_prepared(Path(args.source), args.output, work)
+        elif args.mode == 'probe':
+            validate_url(args.source.strip())
+            probe_qualities(args.source.strip(), work)
         else:
             validate_url(args.source.strip())
             download(args.source.strip(), args.output, work, media_format=args.media_format, quality=args.quality)

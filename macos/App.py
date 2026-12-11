@@ -19,7 +19,7 @@ import objc
 from Foundation import NSObject, NSURL, NSTimer, NSMakeRect, NSProcessInfo
 import AppKit as A
 import WebKit as W
-from core import Row, LocalFiles, parse_row_index
+from core import Row, LocalFiles, QualityProbe, parse_row_index
 from platforms import platform_index
 from session_state import connected as session_connected
 
@@ -93,6 +93,7 @@ class Controller(NSObject):
     def setup(self):
         self.files = LocalFiles(ROOT / 'bin/ffmpeg')
         self.rows = [Row(ROOT, i) for i in range(5)]
+        self.probe = QualityProbe(ROOT)
         self.instagram = None
         self.ready = False
         self.opened_at = time.monotonic()
@@ -177,7 +178,7 @@ class Controller(NSObject):
             connected = session_connected() and not self.rows[2].auth_needed
         except OSError:
             connected = False
-        state = json.dumps(dict(files=self.files.state(), rows=[row.state() for row in self.rows], connected=connected), ensure_ascii=True)
+        state = json.dumps(dict(files=self.files.state(), rows=[row.state() for row in self.rows], connected=connected, probe=self.probe.state()), ensure_ascii=True)
         if state != self.last_state:
             self.js('window.render(' + state + ')')
             self.last_state = state
@@ -207,7 +208,8 @@ class Controller(NSObject):
         elif action == 'clear':
             self.files.clear()
         elif action == 'convertFiles':
-            self.files.cancel() if self.files.busy else self.files.start()
+            self.probe.cancel()
+        self.files.cancel() if self.files.busy else self.files.start()
         elif action == 'fileDetails':
             self.alert('Detall de l’operació', self.files.error)
         elif action == 'reveal':
@@ -220,8 +222,27 @@ class Controller(NSObject):
                 self.instagram_service().disconnect()
             else:
                 self.instagram_service().login()
-        elif action in ('prepare', 'download', 'details', 'urlChanged'):
+        elif action in ('prepare', 'download', 'details', 'urlChanged', 'probe'):
+            if action == 'probe':
+                url = str(payload.get('url', '')).strip()
+                if not url:
+                    self.probe.reset()
+                else:
+                    try:
+                        if platform_index(url) == 0:
+                            from Download import validate_url
+                            validate_url(url)
+                            self.probe.start(url)
+                        else:
+                            self.probe.reset()
+                    except ValueError:
+                        self.probe.reset()
+                self.render()
+                return
             if action == 'urlChanged':
+                url = str(payload.get('url', '')).strip()
+                if url != self.probe.url:
+                    self.probe.reset()
                 for row in self.rows:
                     if not row.busy:
                         row.clean()
@@ -251,6 +272,8 @@ class Controller(NSObject):
                     else:
                         media_format = 'mp4' if payload.get('format') == 'mp4' and index != 3 else 'mp3'
                         quality = str(payload.get('quality') or 'best')
+                        if self.probe.loading:
+                            self.probe.cancel()
                         row.auth_needed = False
                         row.retry_url = url
                         row.media_format = media_format
@@ -311,6 +334,7 @@ class Controller(NSObject):
                 self.rows[2].native_pending = False
                 self.rows[2].message = 'Instagram no ha pogut completar l’operació. Pots tornar-ho a provar.'
                 self.rows[2].error = str(error)
+        self.probe.tick()
         if self.files.tick():
             self.reveal(self.files.output)
         for row in self.rows:
@@ -332,6 +356,7 @@ class Controller(NSObject):
                 return A.NSTerminateCancel
         if self.instagram is not None:
             self.instagram.cancel(silent=True)
+        self.probe.cancel()
         self.files.cancel()
         for row in self.rows:
             if row.busy:

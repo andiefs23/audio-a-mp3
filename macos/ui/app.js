@@ -4,7 +4,25 @@ const send = (action, extra = {}) => {
   if (native) window.webkit.messageHandlers.app.postMessage(JSON.stringify({action, ...extra}));
 };
 const $ = id => document.getElementById(id);
-let current = 'files', activeIndex = -1, linkState = null, selectedFormat = 'mp3', selectedQuality = 'best';
+let current = 'files', activeIndex = -1, linkState = null, selectedFormat = 'mp3', selectedQuality = 'best', userPickedQuality = false, probeTimer = null, lastOptionsKey = '';
+const DEFAULT_QUALITIES = [
+  {value: 'best', label: 'Màxima qualitat'},
+  {value: '2160', label: '4K (2160p)'},
+  {value: '1440', label: '2K (1440p)'},
+  {value: '1080', label: '1080p (Full HD)'},
+  {value: '720', label: '720p (HD)'},
+  {value: '480', label: '480p (Estàndard)'},
+  {value: '360', label: '360p (Lleuger)'}
+];
+const QUALITY_NAMES = {
+  4320: '8K (4320p)',
+  2160: '4K (2160p)',
+  1440: '2K (1440p)',
+  1080: '1080p (Full HD)',
+  720: '720p (HD)',
+  480: '480p (Estàndard)',
+  360: '360p (Lleuger)'
+};
 function tab(name) {
   current = name;
   for (const n of ['files', 'links']) {
@@ -23,7 +41,45 @@ $('reveal').onclick = () => send('reveal');
 
 function invalidatePrepared() {
   if (linkState) linkState.rows = linkState.rows.map(row => row.busy ? row : {...row, busy: false, ready: false, readyFormat: '', message: '', error: false});
-  send('urlChanged');
+  send('urlChanged', {url: $('link-url').value.trim()});
+}
+
+function scheduleProbe() {
+  clearTimeout(probeTimer);
+  const url = $('link-url').value.trim();
+  if (!native || selectedFormat !== 'mp4' || activeIndex !== 0 || !url) return;
+  probeTimer = setTimeout(() => send('probe', {url}), 250);
+}
+
+function syncQualityOptions(url) {
+  const probe = linkState && linkState.probe;
+  const matches = probe && probe.url === url;
+  const detected = matches && Array.isArray(probe.qualities) && probe.qualities.length ? probe.qualities : null;
+  const options = detected
+    ? detected.map((h, i) => ({
+        value: String(h),
+        label: (QUALITY_NAMES[h] || (h + 'p')) + (i === 0 ? ' · Màxima' : '')
+      }))
+    : DEFAULT_QUALITIES;
+  const key = options.map(o => o.value + ':' + o.label).join('|');
+  const select = $('link-quality');
+  if (key !== lastOptionsKey) {
+    select.replaceChildren();
+    for (const opt of options) {
+      const el = document.createElement('option');
+      el.value = opt.value;
+      el.textContent = opt.label;
+      select.append(el);
+    }
+    lastOptionsKey = key;
+    if (detected && !userPickedQuality) {
+      selectedQuality = String(detected[0]);
+    } else if (!options.some(o => o.value === selectedQuality)) {
+      selectedQuality = options[0].value;
+    }
+  }
+  select.value = selectedQuality;
+  $('quality-status').hidden = !(matches && probe.loading);
 }
 
 function renderLink() {
@@ -36,6 +92,7 @@ function renderLink() {
   const videoAllowed = !platform || platform.video !== false;
   const effectiveFormat = videoAllowed ? selectedFormat : 'mp3';
   const isVideo = effectiveFormat === 'mp4';
+  const url = $('link-url').value.trim();
 
   $('link-url').disabled = busy;
   $('platform-badge').hidden = !platform;
@@ -44,7 +101,7 @@ function renderLink() {
     $('platform-logo').alt = platform.name;
     $('platform-name').textContent = platform.name;
   }
-  $('link-hint').textContent = platform ? 'Plataforma reconeguda' : $('link-url').value.trim() ? 'Enganxa un enllaç HTTPS de les plataformes compatibles.' : 'Reconeixerem la plataforma automàticament.';
+  $('link-hint').textContent = platform ? 'Plataforma reconeguda' : url ? 'Enganxa un enllaç HTTPS de les plataformes compatibles.' : 'Reconeixerem la plataforma automàticament.';
 
   $('fmt-mp3').classList.toggle('selected', !isVideo);
   $('fmt-mp3').setAttribute('aria-checked', String(!isVideo));
@@ -53,7 +110,7 @@ function renderLink() {
   $('fmt-mp4').setAttribute('aria-checked', String(isVideo));
   $('fmt-mp4').disabled = busy || !videoAllowed;
   $('quality-wrap').hidden = !isVideo;
-  $('link-quality').value = selectedQuality;
+  syncQualityOptions(url);
   $('link-quality').disabled = busy;
 
   $('spotify-note').hidden = activeIndex !== 3;
@@ -71,9 +128,12 @@ function renderLink() {
 }
 $('link-url').oninput = () => {
   activeIndex = LinkPlatforms.detect($('link-url').value);
+  userPickedQuality = false;
+  selectedQuality = 'best';
   // Invalidate every prepared result immediately, before the native render arrives.
   invalidatePrepared();
   renderLink();
+  scheduleProbe();
 };
 $('fmt-mp3').onclick = () => {
   if (selectedFormat === 'mp3') return;
@@ -86,9 +146,11 @@ $('fmt-mp4').onclick = () => {
   selectedFormat = 'mp4';
   invalidatePrepared();
   renderLink();
+  scheduleProbe();
 };
 $('link-quality').onchange = () => {
   selectedQuality = $('link-quality').value;
+  userPickedQuality = true;
   invalidatePrepared();
   renderLink();
 };

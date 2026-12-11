@@ -60,15 +60,33 @@ class Links(unittest.TestCase):
                 D.validate_url(url)
 
     def test_mp4_quality_selectors(self):
+        self.assertEqual(D.normalize_quality('2160p'), '2160')
         self.assertEqual(D.normalize_quality('1080p'), '1080')
         self.assertEqual(D.normalize_quality('invalid'), 'best')
-        for q in ('1080', '720', '480', '360'):
+        for q in ('2160', '1440', '1080', '720', '480', '360'):
             sel = D.mp4_format_selector(q, social=False)
             self.assertIn(f'height<={q}', sel)
-            self.assertIn('avc1', sel)
+            self.assertNotIn('avc1', sel)
         best_sel = D.mp4_format_selector('best', social=False)
         self.assertNotIn('height<=', best_sel)
-        self.assertIn('avc1', best_sel)
+        self.assertNotIn('avc1', best_sel)
+        # Resolution always takes priority so 4K/2K is never capped to 1080p H.264.
+        self.assertEqual(D.mp4_format_sort('best')[0], 'res')
+        self.assertEqual(D.mp4_format_sort('2160'), ['res:2160', 'ext:mp4:m4a'])
+        self.assertEqual(D.mp4_format_sort('1080'), ['res:1080', 'ext:mp4:m4a', 'vcodec:avc'])
+
+    def test_extract_available_qualities(self):
+        formats = [
+            {'vcodec': 'none', 'acodec': 'mp4a.40.2', 'height': None},
+            {'vcodec': 'av01.0.12M.08', 'format_note': '2160p60', 'width': 3840, 'height': 2160},
+            {'vcodec': 'vp9', 'format_note': '1440p', 'width': 2560, 'height': 1440},
+            {'vcodec': 'avc1.640028', 'format_note': '1080p', 'width': 1920, 'height': 1080},
+            {'vcodec': 'avc1.4d401f', 'width': 1280, 'height': 720},
+            {'vcodec': 'avc1.4d401e', 'width': 640, 'height': 360},
+        ]
+        self.assertEqual(D.extract_available_qualities(formats), [2160, 1440, 1080, 720, 360])
+        # Portrait Short (1080x1920) should resolve to 1080p, not 1920p.
+        self.assertEqual(D.extract_available_qualities([{'vcodec': 'avc1', 'width': 1080, 'height': 1920}]), [1080])
 
     def test_spotify_rejects_wrong_recordings(self):
         track = S.Track('4cOdK2wGLETKBW3PvgPWqT', 'Example', ('Artist',), 180)

@@ -5,9 +5,6 @@
 <section id="links" hidden>
 <article class="card link-card">
 <div class="link-intro"><div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><h2>Un enllaç. El teu àudio o vídeo.</h2><p class="muted">YouTube, X / Twitter, Instagram, TikTok o Spotify.</p></div>
-<label for="link-url" class="input-label">Enllaç del vídeo o de la cançó</label>
-<div class="entry link-entry"><input id="link-url" type="url" placeholder="Enganxa l’enllaç aquí" spellcheck="false" autocomplete="off" aria-describedby="link-hint"><button id="link-convert" class="primary" disabled>Converteix a MP3</button></div>
-<div class="platform-line" aria-live="polite"><span id="platform-badge" class="platform-badge" hidden><img id="platform-logo" alt=""><span id="platform-name"></span></span><span id="link-hint" class="muted">Reconeixerem la plataforma automàticament.</span></div>
 <div class="format-bar" role="group" aria-label="Format i qualitat">
   <div class="format-toggle" role="radiogroup" aria-label="Format de sortida">
     <button type="button" id="fmt-mp3" class="format-btn selected" role="radio" aria-checked="true">MP3 · Àudio</button>
@@ -17,13 +14,19 @@
     <label for="link-quality">Qualitat</label>
     <select id="link-quality">
       <option value="best" selected>Màxima qualitat</option>
+      <option value="2160">4K (2160p)</option>
+      <option value="1440">2K (1440p)</option>
       <option value="1080">1080p (Full HD)</option>
       <option value="720">720p (HD)</option>
       <option value="480">480p (Estàndard)</option>
       <option value="360">360p (Lleuger)</option>
     </select>
+    <span id="quality-status" class="quality-status" hidden>Detectant…</span>
   </div>
 </div>
+<label for="link-url" class="input-label">Enllaç del vídeo o de la cançó</label>
+<div class="entry link-entry"><input id="link-url" type="url" placeholder="Enganxa l’enllaç aquí" spellcheck="false" autocomplete="off" aria-describedby="link-hint"><button id="link-convert" class="primary" disabled>Converteix a MP3</button></div>
+<div class="platform-line" aria-live="polite"><span id="platform-badge" class="platform-badge" hidden><img id="platform-logo" alt=""><span id="platform-name"></span></span><span id="link-hint" class="muted">Reconeixerem la plataforma automàticament.</span></div>
 <p id="spotify-note" class="muted source-note" hidden>Spotify: busquem la mateixa cançó a YouTube. L’àudio es descarrega de YouTube.</p>
 <div class="link-footer"><p id="link-status" class="status" role="status" aria-live="polite"></p><div class="link-buttons"><button id="auth" class="secondary" hidden>Inicia sessió a Instagram</button><button id="link-details" class="secondary" hidden>Detalls</button><button id="link-download" class="primary" hidden>Descarrega MP3</button></div></div>
 </article>
