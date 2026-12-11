@@ -1,0 +1,5 @@
+{
+  "version": "5.1.0",
+  "repo": "andiefs23/audio-a-mp3",
+  "notes": "Nou apartat Spotify: identifica la cançó i cerca una coincidència a YouTube, amb prioritat als canals Topic i comprovació de títol, artista, durada i versió."
+}

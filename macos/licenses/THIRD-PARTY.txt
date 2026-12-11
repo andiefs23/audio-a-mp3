@@ -1,0 +1,21 @@
+Components de tercers
+
+Python 3.13.18: Python Software Foundation. Runtime relocatable d’astral-sh/python-build-standalone, llançament 20261110. https://github.com/astral-sh/python-build-standalone/releases/tag/20261110
+Llicència PSF: https://docs.python.org/3/license.html
+
+FFmpeg 9.0.2 arm64: build d’OSXExperts, sense modificacions.
+https://www.osxexperts.net/ffmpeg902arm.zip
+Fonts i instruccions del proveïdor: https://www.osxexperts.net/
+Fonts FFmpeg: https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz
+Llicència GPLv3 inclosa. Aquest component no té garantia.
+
+QuickJS-ng 0.18.0: https://github.com/quickjs-ng/quickjs/tree/v0.18.0
+Llicència MIT i fonts incloses a quickjs/. La CLI compilada inclou només les dades necessàries per executar scripts; no es distribueix el REPL ni el compilador de binaris.
+Ordre de compilació: zig cc -target aarch64-macos.13.0 -O2 -fwrapv -DQJS_BUILD_LIBC -I quickjs quickjs/quickjs-amalgam.c quickjs/qjs.c quickjs/cli-data.c -o qjs
+
+PyObjC: MIT. https://github.com/ronaldoussoren/pyobjc
+WebKit/AppKit/Foundation: frameworks del sistema macOS, no es redistribueixen.
+Les llicències i metadades de yt-dlp, yt-dlp-ejs, websockets, requests, cryptography, truststore i la resta de paquets Python són als seus directoris *.dist-info dins de runtime/lib/python3.13/site-packages.
+Les versions i sumes SHA-256 dels components descarregats figuren a DEPENDENCIES.json.
+
+Bw3Cat i logos: arxius facilitats per l’usuari per a aquesta aplicació d’ús intern.

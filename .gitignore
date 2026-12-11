@@ -1,0 +1,12 @@
+/macos/runtime/
+/macos/bin/
+/build/
+/qa-output/
+/PUBLICA/
+.env*
+*.key
+*.pem
+*.p12
+__pycache__/
+*.pyc
+.DS_Store

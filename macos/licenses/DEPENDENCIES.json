@@ -1,0 +1,31 @@
+{
+  "platform": "macOS 13+ arm64",
+  "python": "3.13.18 astral-sh/python-build-standalone 20261110",
+  "ffmpeg": "9.0.2 arm64 from OSXExperts",
+  "quickjs-ng": "0.18.0, cross-compiled for macOS 13 using Zig; noninteractive CLI",
+  "bundle_version": "4.5-mac",
+  "sha256": {
+    "python-arm64.tar.gz": "7a2384641584ab9984221fcb0fc9265df465922af71be71410529e2a9c3f0540",
+    "ffmpeg-arm64.zip": "4597f0f3a397cc0027bfd03dc4dd9c3066be15943cc788370846b4305d178bcb",
+    "qjs-macos13": "b9cdfeac513bcb98b92ed0d6169db72f7d4a4b2101a06c6dd1bc3c85967d9b1a",
+    "brotli-1.2.1-cp313-cp313-macosx_10_13_universal2.whl": "a84e0ae14d1efe782a9f143021c4e01d5ed986a140fe5070505cc5978eaf0592",
+    "certifi-2026.10.23-py3-none-any.whl": "e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1",
+    "cffi-2.1.1-cp313-cp313-macosx_11_0_arm64.whl": "19ee6127ee34de7d83ce3d371ebc5ed91addbdcc39f9ab15ce4eb35a4e534971",
+    "charset_normalizer-3.5.2-cp313-cp313-macosx_10_13_universal2.whl": "6045373d5a89a5ec71afde535db987ca28e76dfa276c2d4c818265b375d4b055",
+    "cryptography-50.0.2-cp311-abi3-macosx_11_0_arm64.whl": "fa8f5efb344d6908a1ce62f4a24e2e5780f825d6f53f5f50ec5ffacac72936cb",
+    "idna-3.20-py3-none-any.whl": "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c",
+    "mutagen-1.48.1-py3-none-any.whl": "4f077fe87d3fc7fba259aa63d8c026b18382ca6a42ef37c61e16f1b1b5b82fe7",
+    "pycparser-3.12-py3-none-any.whl": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+    "pycryptodomex-3.24.2-cp37-abi3-macosx_10_9_universal2.whl": "18a41772bae7b876d84c768bdec6afb95c3d16da50200956ddcc5fccd2d84549",
+    "pyobjc_core-13.0-cp313-cp313-macosx_10_13_universal2.whl": "f29f7cdb3969268716017ada9516b94f6dd1c66c2e415274b5ac1169440da1a4",
+    "pyobjc_framework_cocoa-13.0-cp313-cp313-macosx_10_13_universal2.whl": "bb0bcba2e4e9d05af875306e0e055cfc2f152fd602d5f2f1a54490adebebcd34",
+    "pyobjc_framework_quartz-13.0-cp313-cp313-macosx_10_13_universal2.whl": "f7a4fab3bb1a78640135db257f2c75277d0931bad26c500e34b88480c33dece1",
+    "pyobjc_framework_webkit-13.0-cp313-cp313-macosx_10_13_universal2.whl": "3d99dd14a745d0520c2af55ac57afe63aac0368897613990a69cf36479b5d4cc",
+    "requests-2.34.2-py3-none-any.whl": "2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0",
+    "truststore-0.10.5-py3-none-any.whl": "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c",
+    "urllib3-2.8.0-py3-none-any.whl": "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3",
+    "websockets-17.4-cp313-cp313-macosx_11_0_arm64.whl": "74e46409666c358b93fce0d8c6f4cb107d8dd7cba1302a38d49adf6fa8193c7e",
+    "yt_dlp-2026.10.26-py3-none-any.whl": "a05c5b5d8562f7e8a62f5334348b406af4930d56d3a65f8021d14af0e22339ae",
+    "yt_dlp_ejs-0.8.0-py3-none-any.whl": "79300e5fca7f937a1eeede11f0456862c1b41107ce1d726871e0207424f4bdb4"
+  }
+}

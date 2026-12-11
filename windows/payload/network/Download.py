@@ -1,0 +1,421 @@
+"""Prepare media in a private work folder, then save only on explicit user action."""
+from __future__ import annotations
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+LAST_PROGRESS = 0.0
+NETWORK_INFO = "Transport estàndard"
+
+
+def atomic_text(path: Path, text: str) -> None:
+    temp = path.with_suffix('.writing')
+    temp.write_text(text, encoding='utf-8', newline='\n')
+    os.replace(temp, path)
+
+
+def clean_line(text: str) -> str:
+    return ' '.join(str(text).replace('\x00', '').split())
+
+
+def status(work: Path, text: str) -> None:
+    atomic_text(work / 'status.txt', clean_line(text)[:500])
+
+
+def validate_url(url: str) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or '').lower().removeprefix('www.')
+    if parsed.scheme != 'https' or parsed.username or parsed.password or parsed.port not in (None, 443):
+        raise ValueError('Enganxa un enllaç HTTPS de YouTube, X, Instagram o Spotify.')
+    path = parsed.path
+    if host == 'open.spotify.com':
+        import SpotifyMatch
+        SpotifyMatch.track_id(url)
+        return 'spotify'
+    if host in ('youtube.com', 'm.youtube.com', 'music.youtube.com'):
+        if path == '/watch' and urllib.parse.parse_qs(parsed.query).get('v'):
+            return 'media'
+        if re.match(r'^/(shorts|live)/[A-Za-z0-9_-]+', path):
+            return 'media'
+    if host == 'youtu.be' and re.match(r'^/[A-Za-z0-9_-]+/?$', path):
+        return 'media'
+    if host in ('x.com', 'twitter.com', 'mobile.twitter.com', 'm.twitter.com') and re.search(r'/status/\d+', path):
+        return 'media'
+    if host in ('instagram.com', 'm.instagram.com') and re.match(r'^/(p|reel|reels|stories)/[^/]+', path):
+        return 'media'
+    raise ValueError('Fes servir un enllaç directe de YouTube, X, Instagram o una cançó de Spotify.')
+
+
+def configure_windows_network() -> None:
+    global NETWORK_INFO
+    if os.name != 'nt':
+        return
+    import sys
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import WindowsNetwork  # Registers the transport before YoutubeDL builds its director.
+    NETWORK_INFO = WindowsNetwork.diagnostic()
+
+
+class SignInRequired(ValueError):
+    pass
+
+
+def instagram_session(work: Path, url: str) -> str | None:
+    if not (urllib.parse.urlsplit(url).hostname or '').lower().endswith('instagram.com'):
+        return None
+    cookie = None
+    if os.name == 'nt':
+        import sys
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        import BrowserLogin
+        cookie = BrowserLogin.session_cookiefile(work)
+    if urllib.parse.urlsplit(url).path.startswith('/stories/') and (not cookie or not BrowserLogin.has_browser_session()):
+        raise SignInRequired('Per obtenir aquesta història, inicia sessió a Instagram amb un compte que la pugui veure.')
+    return cookie
+
+
+def options(work: Path, url: str, qjs: Path | None = None) -> dict:
+    configure_windows_network()
+    cookie = instagram_session(work, url)
+    from yt_dlp import YoutubeDL
+    class Logger:
+        def debug(self, message):
+            pass
+        def warning(self, message):
+            if 'login' in message.lower() or 'sign in' in message.lower():
+                status(work, 'El servei requereix accés al contingut.')
+        def error(self, message):
+            pass
+    def progress(data):
+        global LAST_PROGRESS
+        now = time.monotonic()
+        if now - LAST_PROGRESS < .3 and data['status'] != 'finished':
+            return
+        LAST_PROGRESS = now
+        if data['status'] == 'finished':
+            status(work, 'Preparant l’àudio…')
+        elif data['status'] == 'downloading':
+            total = data.get('total_bytes') or data.get('total_bytes_estimate')
+            status(work, f"Descarregant… {data.get('downloaded_bytes', 0) / total:.0%}" if total else 'Descarregant àudio…')
+    opts = {
+        'quiet': True, 'no_warnings': True, 'logger': Logger(),
+        'noplaylist': True, 'playlist_items': '1', 'skip_download': False,
+        'format': 'bestaudio/best', 'windowsfilenames': True,
+        'outtmpl': str(work / 'media' / 'source.%(ext)s'),
+        'socket_timeout': 20, 'retries': 3, 'fragment_retries': 3, 'extractor_retries': 3,
+        'cachedir': False, 'progress_hooks': [progress], 'compat_opts': {'no-certifi'},
+        'js_runtimes': {'quickjs': {'path': str(qjs or ROOT / 'qjs.exe')}},
+        'overwrites': False,
+        'match_filter': lambda info, incomplete=False: 'Aquest directe encara no s’ha acabat. Torna-ho a provar quan el vídeo estigui publicat.' if info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming') else None,
+    }
+    if cookie:
+        opts['cookiefile'] = cookie
+        import BrowserLogin
+        agent = BrowserLogin.saved_user_agent()
+        if agent:
+            opts['http_headers'] = {'User-Agent': agent}
+    return opts
+
+
+def publish(source: Path, output: Path, title: str, work: Path) -> Path:
+    output.mkdir(parents=True, exist_ok=True)
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', title).strip(' .') or 'Àudio'
+    directory_units = len(str(output.absolute()).encode('utf-16-le')) // 2
+    name_budget = min(120, 235 - directory_units - 16)
+    if name_budget < 8:
+        raise ValueError('La carpeta temporal és massa llarga per al convertidor. Tria una ubicació més curta.')
+    stem = stem.encode('utf-16-le')[:name_budget * 2].decode('utf-16-le', errors='ignore').rstrip(' .') or 'Àudio'
+    if stem.split('.')[0].upper() in {'CON','PRN','AUX','NUL',*(f'COM{i}' for i in range(1,10)),*(f'LPT{i}' for i in range(1,10))}:
+        stem = '_' + stem
+    fd, part = tempfile.mkstemp(prefix='.audio-mp3-', suffix='.partial', dir=output)
+    os.close(fd)
+    partial = Path(part)
+    atomic_text(work / 'partial.txt', str(partial))
+    try:
+        shutil.copyfile(source, partial)
+        for number in range(1, 10001):
+            target = output / (stem + (f' ({number})' if number > 1 else '') + '.mp3')
+            try:
+                if os.name == 'nt':
+                    os.rename(partial, target)  # On Windows this never replaces an existing file.
+                else:
+                    os.link(partial, target)
+                    partial.unlink()
+                return target
+            except FileExistsError:
+                continue
+        raise ValueError('Hi ha massa fitxers amb el mateix nom a la carpeta de destinació.')
+    finally:
+        partial.unlink(missing_ok=True)
+        (work / 'partial.txt').unlink(missing_ok=True)
+
+
+class MediaConversionError(ValueError):
+    def __init__(self, user_message: str, detail: str, kind: str = 'conversion'):
+        super().__init__(detail)
+        self.user_message = user_message
+        self.kind = kind
+
+
+def validate_mp4(media: Path) -> None:
+    size = media.stat().st_size
+    with media.open('rb') as source:
+        first = source.read(8)
+        if len(first) < 8 or first[4:8] not in (b'ftyp', b'styp', b'moof'):
+            return  # Other valid containers are inspected by FFmpeg.
+        offset, has_moov = 0, False
+        while offset + 8 <= size:
+            source.seek(offset)
+            header = source.read(8)
+            length, kind = int.from_bytes(header[:4], 'big'), header[4:8]
+            minimum = 8
+            if length == 1:
+                extended = source.read(8)
+                if len(extended) != 8:
+                    break
+                length, minimum = int.from_bytes(extended, 'big'), 16
+            elif length == 0:
+                length = size - offset
+            if length < minimum or offset + length > size:
+                raise MediaConversionError('El vídeo ha arribat incomplet. Torna-ho a provar.', f'MP4 incomplet: {size} bytes; bloc {kind.decode("ascii", "replace")} fora del fitxer.', 'incomplete')
+            if kind == b'moov':
+                has_moov = True
+            offset += length
+        if not has_moov:
+            raise MediaConversionError('El vídeo ha arribat incomplet. Torna-ho a provar.', f'MP4 sense informació de lectura (moov): {size} bytes.', 'incomplete')
+
+
+def convert_media(media: Path, converted: Path, ffmpeg: Path, metadata: dict | None = None) -> None:
+    command = [str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-nostdin', '-n', '-i', str(media), '-map', '0:a:0', '-vn', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '320k']
+    if metadata:
+        for key in ('title', 'artist', 'comment'):
+            if metadata.get(key):
+                command += ['-metadata', key + '=' + clean_line(metadata[key])]
+        command += ['-id3v2_version', '3']
+    command.append(str(converted))
+    result = subprocess.run(command, capture_output=True, timeout=3600, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+    if not result.returncode:
+        return
+    detail = result.stderr.decode('utf-8', errors='replace').strip()
+    detail = detail.replace(str(media), '[vídeo temporal]').replace(str(converted), '[àudio temporal]')[-1500:]
+    lower = detail.lower()
+    if 'matches no streams' in lower or 'does not contain any stream' in lower:
+        message, kind = 'El fitxer de vídeo descarregat no conté cap pista d’àudio.', 'no_audio'
+    elif any(word in lower for word in ('no such file', 'error opening input', 'could not open')):
+        message, kind = 'No s’ha pogut obrir o llegir el fitxer de vídeo.', 'input'
+    elif any(word in lower for word in ('permission denied', 'no space left', 'access is denied', 'error opening output')):
+        message, kind = 'No s’ha pogut escriure l’àudio convertit.', 'output'
+    else:
+        message, kind = 'No s’ha pogut convertir aquest format de vídeo.', 'conversion'
+    raise MediaConversionError(message, f'FFmpeg (codi {result.returncode}): {detail or "sense detall addicional"}', kind)
+
+
+def download(url: str, output: Path, work: Path, ffmpeg: Path | None = None, qjs: Path | None = None, *, spotify_track=None) -> Path:
+    from yt_dlp import YoutubeDL
+    status(work, 'Connectant amb el servei…')
+    host = (urllib.parse.urlsplit(url).hostname or '').lower()
+    if host == 'open.spotify.com':
+        import SpotifyMatch
+        search_options = options(work, url, qjs)
+        search_options.pop('playlist_items', None)
+        search_options['extract_flat'] = 'in_playlist'
+        search_options['skip_download'] = True
+        search_options.update(socket_timeout=12, retries=1, extractor_retries=1)
+        with YoutubeDL(search_options) as ydl:
+            track, chosen = SpotifyMatch.resolve(url, ydl, lambda message: status(work, message))
+        target = SpotifyMatch.youtube_url(chosen)
+        atomic_text(work / 'match.json', json.dumps({
+            'spotify_url': track.url, 'youtube_url': target, 'title': track.title,
+            'artists': track.artists, 'spotify_duration': track.duration,
+            'youtube_duration': chosen.get('duration'),
+            'channel': chosen.get('channel') or chosen.get('uploader'),
+        }, ensure_ascii=False))
+        atomic_text(work / 'match.txt', clean_line('YouTube · ' + track.name)[:300])
+        return download(target, output, work, ffmpeg, qjs, spotify_track=track)
+    if host.endswith('instagram.com') and urllib.parse.urlsplit(url).path.startswith('/stories/'):
+        instagram_session(work, url)
+        import BrowserMedia
+        media, title = BrowserMedia.instagram_story(url, work, lambda message: status(work, message))
+        converted = work / 'converted.mp3'
+        validate_mp4(media)
+        convert_media(media, converted, ffmpeg or ROOT.parent / 'ffmpeg.exe')
+        destination = publish(converted, output, title, work)
+        atomic_text(work / 'result.txt', 'OK\n' + str(destination))
+        status(work, 'Àudio preparat. Ja el pots descarregar.')
+        return destination
+    social = host.endswith(('x.com', 'twitter.com', 'instagram.com'))
+    selectors = ['best[protocol=https][ext=mp4]/best[protocol=http][ext=mp4]/bestaudio/best', 'bestaudio/best'] if social else ['bestaudio/best']
+    attempt_errors = []
+    for attempt, selector in enumerate(selectors):
+        if attempt:
+            status(work, 'Provant un altre format d’àudio…')
+            (work / 'session.txt').unlink(missing_ok=True)
+            shutil.rmtree(work / 'media', ignore_errors=True)
+            (work / 'converted.mp3').unlink(missing_ok=True)
+        opts = options(work, url, qjs)
+        opts['format'] = selector
+        if host.endswith(('x.com', 'twitter.com')):
+            opts['http_chunk_size'] = 1024 * 1024
+        opts['ffmpeg_location'] = str(ffmpeg or ROOT.parent / 'ffmpeg.exe')
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            if info and 'entries' in info:
+                info = next((e for e in info['entries'] if e), None)
+            if not info:
+                raise ValueError('No s’ha trobat cap vídeo o àudio descarregable.')
+            if spotify_track is not None:
+                import SpotifyMatch
+                if SpotifyMatch.match_score(spotify_track, info) is None:
+                    raise SpotifyMatch.SpotifyError('La coincidència de YouTube ha canviat i no s’ha pogut verificar. Torna-ho a provar.')
+            requested = info.get('requested_downloads') or []
+            media = Path(requested[0].get('filepath') or ydl.prepare_filename(info)) if requested else Path(ydl.prepare_filename(info))
+        if not media.is_file():
+            raise ValueError('No s’ha pogut localitzar el contingut descarregat.')
+        with media.open('rb') as response_file:
+            header = response_file.read(512).lstrip(b'\xef\xbb\xbf \t\r\n').lower()
+        if not header or header.startswith((b'<html', b'<!doctype html')):
+            raise ValueError('El servei o la xarxa ha retornat una pàgina de bloqueig en lloc del vídeo.')
+        status(work, 'Convertint l’àudio…')
+        converted = work / 'converted.mp3'
+        try:
+            validate_mp4(media)
+            metadata = None if spotify_track is None else {
+                'title': spotify_track.title, 'artist': ', '.join(spotify_track.artists),
+                'comment': 'Àudio de YouTube. Referència Spotify: ' + spotify_track.url + ' | Font: ' + url,
+            }
+            convert_media(media, converted, ffmpeg or ROOT.parent / 'ffmpeg.exe', metadata)
+        except MediaConversionError as error:
+            recovered = False
+            if error.kind != 'output' and os.name == 'nt' and host.endswith(('x.com', 'twitter.com')) and attempt == 0 and info.get('url', '').startswith('https://') and info.get('protocol') in ('http', 'https'):
+                try:
+                    import BrowserMedia
+                    (work / 'converted.mp3').unlink(missing_ok=True)
+                    BrowserMedia.public_media(info['url'], media, work, lambda message: status(work, message))
+                    validate_mp4(media)
+                    convert_media(media, converted, ffmpeg or ROOT.parent / 'ffmpeg.exe')
+                    recovered = True
+                except Exception as browser_error:
+                    error = MediaConversionError(error.user_message, f'{error}; alternativa de navegador: {clean_line(str(browser_error))[:400]}', error.kind)
+            if not recovered:
+                with media.open('rb') as diagnostic_source:
+                    header_signature = diagnostic_source.read(16).hex()
+                detail = f'{error}; fitxer rebut: {media.stat().st_size} bytes' + (f'; capçalera {header_signature}' if header_signature else '')
+                attempt_errors.append(detail[:780])
+                if attempt + 1 < len(selectors) and error.kind != 'output':
+                    continue
+                raise MediaConversionError(error.user_message, ' | '.join(attempt_errors), error.kind) from error
+        destination = publish(converted, output, clean_line(spotify_track.name if spotify_track is not None else info.get('title', media.stem)), work)
+        atomic_text(work / 'result.txt', 'OK\n' + str(destination))
+        status(work, 'Àudio preparat. Ja el pots descarregar.')
+        return destination
+    raise ValueError('No s’ha pogut obtenir una pista d’àudio vàlida.')
+
+
+def save_prepared(source: Path, target: Path, work: Path) -> Path:
+    if not source.is_file():
+        raise ValueError('L’àudio preparat ja no està disponible. Torna’l a convertir.')
+    if source.resolve() == target.resolve():
+        raise ValueError('Tria una carpeta fora dels fitxers temporals de l’app.')
+    status(work, 'Desant l’àudio…')
+    fd, name = tempfile.mkstemp(prefix='.audio-mp3-', suffix='.partial', dir=target.parent)
+    os.close(fd)
+    partial = Path(name)
+    atomic_text(work / 'partial.txt', str(partial))
+    try:
+        shutil.copyfile(source, partial)
+        os.replace(partial, target)  # The Windows Save dialog confirms any overwrite first.
+    finally:
+        partial.unlink(missing_ok=True)
+        (work / 'partial.txt').unlink(missing_ok=True)
+    atomic_text(work / 'result.txt', 'OK\n' + str(target))
+    status(work, 'Operació completada.')
+    return target
+
+
+def friendly_error(detail: str) -> str:
+    lower = detail.lower()
+    if any(t in lower for t in ('connectionreset', '10054', 'connection aborted', 'connection reset')):
+        return 'La connexió s’ha tallat abans de rebre l’àudio.'
+    if '407' in lower:
+        return 'La connexió de Windows demana autenticació al proxy de la feina.'
+    if '12175' in lower:
+        return 'Windows no ha pogut validar la connexió segura amb aquest servei.'
+    if any(t in lower for t in ('12029', '12152', '12030')):
+        return 'La connexió de Windows amb el servei s’ha interromput.'
+    if '12002' in lower:
+        return 'La connexió de Windows amb el servei ha superat el temps d’espera.'
+    if any(t in lower for t in ('login', 'log in', 'sign in', 'cookies', 'private', 'not a bot')):
+        return 'Aquest contingut demana accés amb un compte i no es pot obtenir amb l’enllaç públic.'
+    if any(t in lower for t in ('unavailable', 'not available', 'removed', '404', 'deleted')):
+        return 'Aquest contingut ja no està disponible o no és accessible.'
+    if any(t in lower for t in ('timed out', 'timeout', 'name resolution', 'connectionerror')):
+        return 'No s’ha pogut connectar amb el servei. Torna-ho a provar.'
+    if 'bloqueig' in lower:
+        return 'El servei o la xarxa bloqueja l’accés a aquest contingut.'
+    if any(t in lower for t in ('permission', 'access is denied', 'denied', 'disk full')):
+        return 'No s’ha pogut desar el fitxer. Tria una altra carpeta.'
+    if len(detail) < 180 and 'ERROR:' not in detail:
+        return detail
+    return 'No s’ha pogut completar l’operació. Pots tornar-ho a provar.'
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument('mode', choices=['prepare', 'save', 'login', 'login-edge', 'login-chrome', 'logout'])
+    parser.add_argument('source')
+    parser.add_argument('output', type=Path)
+    parser.add_argument('work', type=Path)
+    args = parser.parse_args()
+    work = args.work
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        if args.mode == 'logout':
+            import sys
+            if str(ROOT) not in sys.path:
+                sys.path.insert(0, str(ROOT))
+            import BrowserLogin
+            BrowserLogin.disconnect()
+            atomic_text(work / 'result.txt', 'LOGOUT\nInstagram desconnectat.')
+        elif args.mode.startswith('login'):
+            import sys
+            if str(ROOT) not in sys.path:
+                sys.path.insert(0, str(ROOT))
+            import BrowserLogin
+            BrowserLogin.run(work, lambda message: status(work, message), args.mode.removeprefix('login-') if '-' in args.mode else 'auto')
+            atomic_text(work / 'result.txt', 'AUTH\nInstagram connectat.')
+        elif args.mode == 'save':
+            save_prepared(Path(args.source), args.output, work)
+        else:
+            validate_url(args.source.strip())
+            download(args.source.strip(), args.output, work)
+        return 0
+    except Exception as error:
+        detail = re.sub(r'\x1b\[[0-9;]*m', '', clean_line(str(error)))[:1800]
+        auth_error = not getattr(error, 'auth_denied', False) and (isinstance(error, SignInRequired) or ('instagram.com' in args.source and any(word in detail.lower() for word in ('log in', 'login_required', 'authentication', 'login required'))))
+        if auth_error:
+            user_message = str(error) if isinstance(error, SignInRequired) else 'Instagram demana iniciar sessió per veure aquest contingut. Prem «Inicia sessió a Instagram».'
+            atomic_text(work / 'result.txt', 'SIGNIN\n' + user_message + '\nInstagram requereix un compte amb accés a aquest contingut.')
+        else:
+            atomic_text(work / 'result.txt', 'ERROR\n' + getattr(error, 'user_message', friendly_error(detail)) + '\n' + detail + '\nConnexió: ' + NETWORK_INFO)
+        return 1
+    finally:
+        (work / 'session.txt').unlink(missing_ok=True)
+        shutil.rmtree(work / 'media', ignore_errors=True)
+        (work / 'converted.mp3').unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

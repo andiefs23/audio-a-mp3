@@ -1,0 +1,20 @@
+{
+  "python": "3.13.9 Windows amd64 embeddable",
+  "yt_dlp": "2026.10.26",
+  "quickjs_ng": "0.18.0",
+  "quickjs_sha256": "ff03398d74ea6e6bd3a8e58058f7003225abcac229d7d57775b7aaae812a49c7",
+  "python_zip_sha256": "91d828c2da3a029b41699e918674a0cb379c02cf20dab9c501306885f837402a",
+  "wheels": {
+    "pycryptodomex-3.24.2-cp37-abi3-win_amd64.whl": "6e912e3a21061bf8f4ce89223cb46f5e98a6b32420d08d770605891a2be266c6",
+    "mutagen-1.48.1-py3-none-any.whl": "4f077fe87d3fc7fba259aa63d8c026b18382ca6a42ef37c61e16f1b1b5b82fe7",
+    "brotli-1.2.1-cp313-cp313-win_amd64.whl": "e6c4fa55eab6b5684b33239597876a18a35ce1280b63ab960164032afbb8783f",
+    "websockets-17.4-cp313-cp313-win_amd64.whl": "203e42eb77e06f85778a908b34c5ad032f34e98a68ef33920d6685c1e65a9420",
+    "certifi-2026.10.23-py3-none-any.whl": "e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1",
+    "urllib3-2.8.0-py3-none-any.whl": "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3",
+    "idna-3.20-py3-none-any.whl": "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c",
+    "charset_normalizer-3.5.2-cp313-cp313-win_amd64.whl": "78456a747de8dc58360ffa581f30a002baf5aa28cb262536545e91f113ed7639",
+    "requests-2.34.2-py3-none-any.whl": "2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0",
+    "yt_dlp_ejs-0.8.0-py3-none-any.whl": "79300e5fca7f937a1eeede11f0456862c1b41107ce1d726871e0207424f4bdb4",
+    "yt_dlp-2026.10.26-py3-none-any.whl": "a05c5b5d8562f7e8a62f5334348b406af4930d56d3a65f8021d14af0e22339ae"
+  }
+}
