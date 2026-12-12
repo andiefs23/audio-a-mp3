@@ -4,7 +4,9 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 import sys
+import threading
 import traceback
 import time
 
@@ -101,6 +103,10 @@ class Controller(NSObject):
         self.last_state = ''
         self.pending_paths = []
         self.pending_prepare = None
+        self.update_checking = False
+        self.pending_update_dialog = None
+        self.auto_update_started = False
+        self.app_version, self.github_repo = self._read_bundle_meta()
         self.app = A.NSApplication.sharedApplication()
         self.app.setActivationPolicy_(A.NSApplicationActivationPolicyRegular)
         NSProcessInfo.processInfo().setProcessName_('El Baixador')
@@ -110,6 +116,7 @@ class Controller(NSObject):
         menu.addItem_(app_item)
         app_menu = A.NSMenu.alloc().initWithTitle_('El Baixador')
         app_menu.addItemWithTitle_action_keyEquivalent_('Quant a El Baixador', 'showAbout:', '')
+        app_menu.addItemWithTitle_action_keyEquivalent_('Comprova actualitzacions…', 'checkUpdates:', '')
         app_menu.addItem_(A.NSMenuItem.separatorItem())
         app_menu.addItemWithTitle_action_keyEquivalent_('Surt d’El Baixador', 'terminate:', 'q')
         app_item.setSubmenu_(app_menu)
@@ -165,8 +172,89 @@ class Controller(NSObject):
             box.addButtonWithTitle_(label)
         return box.runModal()
 
+    @objc.python_method
+    def _read_bundle_meta(self):
+        version, repo = '4.5', 'andiefs23/audio-a-mp3'
+        for plist_path in (ROOT.parent / 'Info.plist', ROOT / 'Info.plist'):
+            if plist_path.is_file():
+                try:
+                    info = plistlib.loads(plist_path.read_bytes())
+                    version = str(info.get('CFBundleShortVersionString') or version)
+                    repo = str(info.get('ElBaixadorGitHubRepo') or repo)
+                    break
+                except Exception:
+                    pass
+        return version, repo
+
     def showAbout_(self, sender):
-        self.alert('El Baixador (Apple Silicon)', 'Versió 4.5-mac. Àudios a MP3 i vídeos a MP4 (YouTube, X, Instagram, TikTok i Spotify).')
+        from updater import installed_engine_versions
+        eng = installed_engine_versions()
+        self.alert(
+            'El Baixador (Apple Silicon)',
+            f'Versió {self.app_version} (motor yt-dlp {eng.get("yt-dlp", "?")}, {eng.get("source", "integrat")}).\nÀudios a MP3 i vídeos a MP4 per a YouTube, X, Instagram, TikTok i Spotify.',
+        )
+
+    def checkUpdates_(self, sender):
+        self.start_update_check(silent=False)
+
+    @objc.python_method
+    def start_update_check(self, silent=False):
+        if self.update_checking:
+            if not silent:
+                self.alert('Comprovant actualitzacions', 'Ja hi ha una comprovació d’actualitzacions en curs.')
+            return
+        self.update_checking = True
+
+        def _worker():
+            from updater import update_engine, check_app_update, mark_auto_checked
+            eng_res = None
+            eng_err = ''
+            app_res = None
+            app_err = ''
+            try:
+                eng_res = update_engine()
+            except Exception as exc:
+                eng_err = str(exc)
+            try:
+                app_res = check_app_update(self.app_version, self.github_repo)
+            except Exception as exc:
+                app_err = str(exc)
+            mark_auto_checked()
+            self.pending_update_dialog = (silent, eng_res, eng_err, app_res, app_err)
+            self.update_checking = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    @objc.python_method
+    def present_update_dialog(self, result):
+        silent, eng_res, eng_err, app_res, app_err = result
+        if app_res and app_res.get('available'):
+            ver = app_res.get('version', '')
+            url = app_res.get('url', '')
+            extra = '\n\nEl motor de descàrregues també s’ha actualitzat.' if (eng_res and eng_res.get('updated')) else ''
+            choice = self.alert(
+                f'Hi ha una nova versió d’El Baixador ({ver})',
+                f'Tens instal·lada la versió {self.app_version}. Pots descarregar la nova versió des de GitHub.{extra}',
+                ('Descarrega la nova versió', 'Més endavant'),
+            )
+            if choice == A.NSAlertFirstButtonReturn and url.startswith('https://'):
+                A.NSWorkspace.sharedWorkspace().openURL_(NSURL.URLWithString_(url))
+            return
+        if silent:
+            return
+        if eng_res and eng_res.get('updated'):
+            self.alert(
+                'Motor de descàrregues actualitzat',
+                f'S’ha actualitzat a yt-dlp {eng_res.get("yt-dlp")} i yt-dlp-ejs {eng_res.get("yt-dlp-ejs")}. L’app està al dia (versió {self.app_version}).',
+            )
+        elif eng_res is not None:
+            self.alert(
+                'El Baixador està al dia',
+                f'Tens l’última versió de l’app ({self.app_version}) i del motor de descàrregues (yt-dlp {eng_res.get("yt-dlp")}).',
+            )
+        else:
+            detail = eng_err or app_err or 'Comprova la connexió a Internet i torna-ho a provar.'
+            self.alert('No s’han pogut comprovar les actualitzacions', detail)
 
     @objc.python_method
     def js(self, script):
@@ -352,6 +440,15 @@ class Controller(NSObject):
                 self.rows[2].native_pending = False
                 self.rows[2].message = 'Instagram no ha pogut completar l’operació. Pots tornar-ho a provar.'
                 self.rows[2].error = str(error)
+        if self.pending_update_dialog is not None:
+            dialog = self.pending_update_dialog
+            self.pending_update_dialog = None
+            self.present_update_dialog(dialog)
+        if self.ready and not self.auto_update_started and time.monotonic() - self.opened_at > 8:
+            self.auto_update_started = True
+            from updater import should_auto_check
+            if should_auto_check():
+                self.start_update_check(silent=True)
         active = (
             self.files.busy
             or self.probe.loading

@@ -204,6 +204,30 @@ class Links(unittest.TestCase):
             self.assertEqual(Path(lf.output).suffix, '.mp3')
             self.assertTrue(wav.is_file())
 
+    def test_updater_versions_state_and_broken_override_rollback(self):
+        import updater as U
+        self.assertGreater(U.parse_version('v4.6.0'), U.parse_version('4.5'))
+        self.assertGreater(U.parse_version('2026.12.6'), U.parse_version('2026.10.26'))
+        self.assertEqual(U.parse_version('4.5.0'), (4, 5, 0))
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            state_file = base / 'update_state.json'
+            self.assertTrue(U.should_auto_check(72.0, state_path=state_file))
+            U.mark_auto_checked(state_path=state_file)
+            self.assertFalse(U.should_auto_check(72.0, state_path=state_file))
+            # Simulate a broken engine override -> activate_engine_override must roll it back cleanly
+            broken_dir = base / 'engine'
+            (broken_dir / 'yt_dlp').mkdir(parents=True)
+            (broken_dir / 'yt_dlp' / '__init__.py').write_text('raise RuntimeError("corrupt")\n', encoding='utf-8')
+            saved_mods = {k: sys.modules.pop(k) for k in list(sys.modules) if k == 'yt_dlp' or k.startswith('yt_dlp.')}
+            try:
+                ok = U.activate_engine_override(broken_dir)
+                self.assertFalse(ok)
+                self.assertFalse(broken_dir.exists())
+                self.assertTrue((base / 'engine.broken').is_dir())
+            finally:
+                sys.modules.update(saved_mods)
+
     def test_extract_quality_details_estimates_times(self):
         info = {
             'duration': 600,

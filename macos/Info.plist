@@ -20,6 +20,8 @@
 	<string>4.5</string>
 	<key>CFBundleVersion</key>
 	<string>4501</string>
+	<key>ElBaixadorGitHubRepo</key>
+	<string>andiefs23/audio-a-mp3</string>
 	<key>CFBundleIconFile</key>
 	<string>App.icns</string>
 	<key>LSMinimumSystemVersion</key>
