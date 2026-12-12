@@ -26,8 +26,44 @@ def parse_row_index(value, count=5):
     return index if number == index and 0 <= index < count else None
 
 
+def _popen_kwargs():
+    if os.name == 'nt':
+        return {'creationflags': subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {'start_new_session': True}
+
+
+def _worker_cmd(root: Path, *args: str) -> list[str]:
+    if getattr(sys, 'frozen', False):
+        return [sys.executable, '--worker', *args]
+    return [sys.executable, '-I', str(root / 'worker.py'), *args]
+
+
 def stop_process(process):
     if not process:
+        return
+    if os.name == 'nt':
+        pid = process.pid
+
+        def _reap_win(proc, proc_pid):
+            try:
+                subprocess.run(
+                    ['taskkill', '/F', '/T', '/PID', str(proc_pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+                    timeout=5,
+                )
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            try:
+                proc.wait(timeout=1.0)
+            except Exception:
+                pass
+
+        threading.Thread(target=_reap_win, args=(process, pid), daemon=True).start()
         return
     # Send SIGTERM immediately without blocking the AppKit main thread; escalate to SIGKILL on a short daemon thread.
     try:
@@ -150,12 +186,12 @@ class Row:
         self.log = (self.work / 'worker.log').open('wb')
         is_video = (Path(str(source)).suffix.lower() == '.mp4') if mode == 'save' else (self.media_format == 'mp4')
         try:
-            cmd = [
-                sys.executable, '-I', str(self.root / 'worker.py'),
+            cmd = _worker_cmd(
+                self.root,
                 mode, str(source), str(output or self.work / 'ready'), str(self.work),
                 '--format', self.media_format, '--quality', self.quality,
-            ]
-            self.process = subprocess.Popen(cmd, stdout=self.log, stderr=self.log, start_new_session=True)
+            )
+            self.process = subprocess.Popen(cmd, stdout=self.log, stderr=self.log, **_popen_kwargs())
             if mode == 'save':
                 self.message = 'Desant el vídeo…' if is_video else 'Desant l’àudio…'
             elif mode.startswith('login'):
@@ -270,11 +306,11 @@ class QualityProbe:
         self.work.chmod(0o700)
         self.log = (self.work / 'probe.log').open('wb')
         try:
-            cmd = [
-                sys.executable, '-I', str(self.root / 'worker.py'),
+            cmd = _worker_cmd(
+                self.root,
                 'probe', url, str(self.work / 'probe.json'), str(self.work),
-            ]
-            self.process = subprocess.Popen(cmd, stdout=self.log, stderr=self.log, start_new_session=True)
+            )
+            self.process = subprocess.Popen(cmd, stdout=self.log, stderr=self.log, **_popen_kwargs())
             self.loading = True
         except OSError:
             self.cancel()
@@ -393,7 +429,7 @@ class LocalFiles:
                     '-c:a', 'libmp3lame', '-b:a', '320k',
                     '-progress', str(prog_file), '-nostats', str(target),
                 ]
-                self.process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=self.log, start_new_session=True)
+                self.process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=self.log, **_popen_kwargs())
                 return
             except OSError as error:
                 self.log.close()

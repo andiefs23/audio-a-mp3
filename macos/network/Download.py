@@ -481,7 +481,7 @@ def options(work: Path, url: str, qjs: Path | None = None, media_format: str = '
         'socket_timeout': 20, 'retries': 3, 'fragment_retries': 3, 'extractor_retries': 3,
         'concurrent_fragment_downloads': 16,
         'cachedir': ytdlp_cache_dir(), 'progress_hooks': [progress], 'compat_opts': set(),
-        'js_runtimes': {'quickjs': {'path': str(qjs or ROOT.parent / 'bin' / 'qjs')}},
+        'js_runtimes': {'quickjs': {'path': str(qjs or ROOT.parent / 'bin' / ('qjs.exe' if os.name == 'nt' else 'qjs'))}},
         'overwrites': False,
         'match_filter': lambda info, incomplete=False: 'Aquest directe encara no s’ha acabat. Torna-ho a provar quan el vídeo estigui publicat.' if info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming') else None,
     }
@@ -611,7 +611,11 @@ def is_quicktime_video_codec(vcodec: str | None) -> bool:
 def detect_codecs(media: Path, ffmpeg: Path) -> tuple[str | None, str | None]:
     """Inspect real (video_codec, audio_codec) of a local file in a single ffmpeg -i call."""
     try:
-        res = subprocess.run([str(ffmpeg), '-hide_banner', '-i', str(media)], capture_output=True, text=True, errors='replace', timeout=10)
+        res = subprocess.run(
+            [str(ffmpeg), '-hide_banner', '-i', str(media)],
+            capture_output=True, text=True, errors='replace', timeout=10,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
         stderr = res.stderr or ''
         vm = re.search(r'Stream\s+#\d+:\d+[^:]*:\s*Video:\s*([A-Za-z0-9_]+)', stderr)
         am = re.search(r'Stream\s+#\d+:\d+[^:]*:\s*Audio:\s*([A-Za-z0-9_]+)', stderr)
@@ -1027,7 +1031,7 @@ def download(
     qual = normalize_quality(quality)
     set_progress(work, 4, 'Connectant…', indeterminate=True)
     host = (urllib.parse.urlsplit(url).hostname or '').lower()
-    ffmpeg_bin = ffmpeg or ROOT.parent / 'bin' / 'ffmpeg'
+    ffmpeg_bin = ffmpeg or ROOT.parent / 'bin' / ('ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
     is_video = fmt == 'mp4'
     ext = '.mp4' if is_video else '.mp3'
 

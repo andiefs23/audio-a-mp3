@@ -23,7 +23,11 @@ import time
 import urllib.request
 import zipfile
 
-APP_SUPPORT = Path.home() / 'Library/Application Support/ElBaixador'
+APP_SUPPORT = (
+    Path(os.environ.get('LOCALAPPDATA') or (Path.home() / 'AppData/Local')) / 'ElBaixador'
+    if sys.platform == 'win32'
+    else Path.home() / 'Library/Application Support/ElBaixador'
+)
 ENGINE_DIR = APP_SUPPORT / 'engine'
 STATE_PATH = APP_SUPPORT / 'update_state.json'
 ENGINE_PACKAGES = ('yt-dlp', 'yt-dlp-ejs')
@@ -170,13 +174,19 @@ def update_engine(engine_dir: Path | None = None) -> dict:
                         zf.extract(member, staging)
 
         # Smoke-test importing yt_dlp and yt_dlp_ejs from staging before swapping
-        smoke = subprocess.run(
-            [
+        smoke_cmd = (
+            [sys.executable, '--smoke-engine', str(staging)]
+            if getattr(sys, 'frozen', False)
+            else [
                 sys.executable, '-I', '-c',
                 'import sys; sys.path.insert(0, sys.argv[1]); import yt_dlp, yt_dlp_ejs; print(yt_dlp.version.__version__)',
                 str(staging),
-            ],
+            ]
+        )
+        smoke = subprocess.run(
+            smoke_cmd,
             capture_output=True, text=True, timeout=20,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
         )
         if smoke.returncode != 0:
             raise RuntimeError(f'El motor nou no ha superat la comprovació: {smoke.stderr.strip()[:200]}')
@@ -219,10 +229,11 @@ def check_app_update(current_version: str, repo: str) -> dict:
     if not latest or parse_version(latest) <= parse_version(current_version):
         return {'available': False, 'version': latest or current_version, 'url': '', 'notes': ''}
     url = str(data.get('html_url') or f'https://github.com/{repo}/releases/latest')
+    preferred_ext = '.exe' if sys.platform == 'win32' else '.dmg'
     for asset in data.get('assets') or ():
         name = str(asset.get('name') or '').lower()
         dl = str(asset.get('browser_download_url') or '')
-        if name.endswith('.dmg') and dl.startswith('https://'):
+        if name.endswith(preferred_ext) and dl.startswith('https://'):
             url = dl
             break
     notes = str(data.get('body') or '').strip()[:400]

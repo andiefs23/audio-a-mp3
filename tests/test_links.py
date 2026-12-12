@@ -4,6 +4,7 @@ The extractor fixture uses a generated tone; it does not prove live site access.
 """
 from pathlib import Path
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -182,7 +183,7 @@ class Links(unittest.TestCase):
             server.server_close()
 
     def test_local_files_conversion_and_apfs_publish(self):
-        ffmpeg = ROOT / 'macos/bin/ffmpeg'
+        ffmpeg = ROOT / 'macos/bin' / ('ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
         if not ffmpeg.is_file():
             self.skipTest('FFmpeg is required for LocalFiles test')
         from core import LocalFiles
@@ -254,7 +255,7 @@ class Links(unittest.TestCase):
                 self.assertIsNone(S.match_score(track, {**info, **change}))
 
     def test_all_platforms_convert_and_save_real_mp3(self):
-        ffmpeg = ROOT / 'macos/bin/ffmpeg'
+        ffmpeg = ROOT / 'macos/bin' / ('ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
         if not ffmpeg.is_file():
             self.skipTest('FFmpeg is required for conversion integration')
         import yt_dlp
@@ -290,7 +291,7 @@ class Links(unittest.TestCase):
                         self.assertTrue((work / 'match.json').is_file())
 
     def test_video_platforms_prepare_and_save_real_mp4(self):
-        ffmpeg = ROOT / 'macos/bin/ffmpeg'
+        ffmpeg = ROOT / 'macos/bin' / ('ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
         if not ffmpeg.is_file():
             self.skipTest('FFmpeg is required for MP4 integration')
         import yt_dlp

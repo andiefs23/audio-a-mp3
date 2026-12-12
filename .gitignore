@@ -1,5 +1,6 @@
 /macos/runtime/
 /macos/bin/
+/windows/bin/
 /build/
 /qa-output/
 /PUBLICA/

@@ -1,7 +1,10 @@
 'use strict';
-const native = Boolean(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.app);
+const isMacNative = Boolean(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.app);
+let native = isMacNative || Boolean(window.pywebview && window.pywebview.api);
 const send = (action, extra = {}) => {
-  if (native) window.webkit.messageHandlers.app.postMessage(JSON.stringify({action, ...extra}));
+  const payload = JSON.stringify({action, ...extra});
+  if (isMacNative) window.webkit.messageHandlers.app.postMessage(payload);
+  else if (window.pywebview && window.pywebview.api && window.pywebview.api.dispatch) window.pywebview.api.dispatch(payload);
 };
 const $ = id => document.getElementById(id);
 let current = 'links', activeIndex = -1, linkState = null, selectedFormat = 'mp3', selectedQuality = '1080', userPickedQuality = false, probeTimer = null, lastOptionsKey = '';
@@ -291,3 +294,9 @@ for (const event of ['dragover', 'drop']) document.addEventListener(event, e => 
 $('preview-note').hidden = native;
 renderLink();
 send('ready');
+window.addEventListener('pywebviewready', () => {
+  native = true;
+  $('preview-note').hidden = true;
+  renderLink();
+  send('ready');
+});
