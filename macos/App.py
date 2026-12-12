@@ -100,6 +100,7 @@ class Controller(NSObject):
         self.startup_prompted = False
         self.last_state = ''
         self.pending_paths = []
+        self.pending_prepare = None
         self.app = A.NSApplication.sharedApplication()
         self.app.setActivationPolicy_(A.NSApplicationActivationPolicyRegular)
         NSProcessInfo.processInfo().setProcessName_('Àudio a MP3')
@@ -110,7 +111,7 @@ class Controller(NSObject):
         app_menu = A.NSMenu.alloc().initWithTitle_('Àudio a MP3')
         app_menu.addItemWithTitle_action_keyEquivalent_('Quant a Àudio a MP3', 'showAbout:', '')
         app_menu.addItem_(A.NSMenuItem.separatorItem())
-        app_menu.addItemWithTitle_action_keyEquivalent_('Surt de Àudio a MP3', 'terminate:', 'q')
+        app_menu.addItemWithTitle_action_keyEquivalent_('Surt d’Àudio a MP3', 'terminate:', 'q')
         app_item.setSubmenu_(app_menu)
         edit_item = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_('Edita', None, '')
         edit_menu = A.NSMenu.alloc().initWithTitle_('Edita')
@@ -165,7 +166,7 @@ class Controller(NSObject):
         return box.runModal()
 
     def showAbout_(self, sender):
-        self.alert('Àudio a MP3 · Apple Silicon', 'Versió 4.5-mac. Àudios a MP3 i vídeos a MP4 (YouTube, X, Instagram, TikTok i Spotify).')
+        self.alert('Àudio a MP3 (Apple Silicon)', 'Versió 4.5-mac. Àudios a MP3 i vídeos a MP4 (YouTube, X, Instagram, TikTok i Spotify).')
 
     @objc.python_method
     def js(self, script):
@@ -223,6 +224,8 @@ class Controller(NSObject):
                 self.instagram_service().login()
         elif action in ('prepare', 'download', 'details', 'urlChanged', 'probe'):
             if action == 'probe':
+                if any(r.busy for r in self.rows):
+                    return
                 url = str(payload.get('url', '')).strip()
                 if not url:
                     self.probe.reset()
@@ -257,7 +260,16 @@ class Controller(NSObject):
                 if any(other.busy for other in self.rows if other is not row):
                     return
                 if row.busy:
-                    self.instagram.cancel() if row.native_pending else row.cancel()
+                    if self.pending_prepare and self.pending_prepare[0] == index:
+                        self.pending_prepare = None
+                        self.probe.cancel()
+                        row.native_pending = False
+                        row.progress = None
+                        row.message = 'Operació aturada.'
+                    elif row.native_pending and self.instagram is not None:
+                        self.instagram.cancel()
+                    else:
+                        row.cancel()
                 else:
                     url = str(payload.get('url', '')).strip()
                     try:
@@ -271,17 +283,24 @@ class Controller(NSObject):
                     else:
                         media_format = 'mp4' if payload.get('format') == 'mp4' and index != 3 else 'mp3'
                         quality = str(payload.get('quality') or 'best')
-                        if self.probe.loading:
-                            self.probe.cancel()
                         row.auth_needed = False
                         row.retry_url = url
                         row.media_format = media_format
                         row.quality = quality
-                        self.start_prepare(index, url, media_format, quality)
+                        if self.probe.loading and self.probe.url == url:
+                            # Reuse the in-flight probe instead of discarding its work!
+                            self.pending_prepare = (index, url, media_format, quality)
+                            row.native_pending = True
+                            row.message = 'Connectant…'
+                            row.progress = dict(percent=8, stage='Connectant…', detail='', indeterminate=True)
+                        else:
+                            if self.probe.loading:
+                                self.probe.cancel()
+                            self.start_prepare(index, url, media_format, quality)
             elif action == 'download' and row.ready and not row.busy:
                 is_video = Path(row.ready).suffix.lower() == '.mp4'
                 panel = A.NSSavePanel.savePanel()
-                panel.setTitle_('Desa el vídeo' if is_video else 'Descarrega l’àudio')
+                panel.setTitle_('Desa el vídeo' if is_video else 'Desa l’àudio')
                 panel.setNameFieldStringValue_(Path(row.ready).name)
                 panel.setAllowedFileTypes_(['mp4'] if is_video else ['mp3'])
                 panel.setCanCreateDirectories_(True)
@@ -333,7 +352,21 @@ class Controller(NSObject):
                 self.rows[2].native_pending = False
                 self.rows[2].message = 'Instagram no ha pogut completar l’operació. Pots tornar-ho a provar.'
                 self.rows[2].error = str(error)
+        active = (
+            self.files.busy
+            or self.probe.loading
+            or self.pending_prepare is not None
+            or self.instagram is not None
+            or any(row.busy for row in self.rows)
+        )
+        if not active:
+            return
         self.probe.tick()
+        if self.pending_prepare and not self.probe.loading:
+            p_index, p_url, p_fmt, p_qual = self.pending_prepare
+            self.pending_prepare = None
+            self.rows[p_index].native_pending = False
+            self.start_prepare(p_index, p_url, p_fmt, p_qual)
         if self.files.tick():
             self.reveal(self.files.output)
         for row in self.rows:

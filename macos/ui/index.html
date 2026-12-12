@@ -1,14 +1,42 @@
 <!doctype html><html lang="ca"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>Àudio a MP3</title><link rel="stylesheet" href="style.css"></head><body>
 <header><div class="art"><i></i><i></i><i></i></div><h1>Àudio a MP3</h1><p>El teu àudio, a punt.</p></header>
-<main><nav aria-label="Origen de l’àudio"><button class="tab selected" id="tab-files" aria-selected="true">Arxius</button><button class="tab" id="tab-links" aria-selected="false">Enllaços</button></nav>
-<section id="files"><div class="drop" id="drop"><div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><h2>Converteix àudios a MP3</h2><button id="add" class="primary">Afegeix arxius</button><p class="muted">O arrossega els àudios aquí.</p></div><div id="queue" hidden><div class="queue-actions"><button id="add-more" class="primary">Afegeix arxius</button><button id="clear" class="secondary">Buida la llista</button></div><ul id="file-list"></ul></div><div class="file-actions"><button id="file-details" class="secondary" hidden>Detalls</button><button id="reveal" class="secondary" hidden>Mostra a la carpeta</button><button id="file-convert" class="primary" disabled>Converteix a MP3</button></div><p id="file-status" class="status" aria-live="polite"></p></section>
-<section id="links" hidden>
+<main><nav role="tablist" aria-label="Origen del contingut"><button class="tab selected" id="tab-files" role="tab" aria-selected="true" aria-controls="files" tabindex="0">Arxius</button><button class="tab" id="tab-links" role="tab" aria-selected="false" aria-controls="links" tabindex="-1">Enllaços</button></nav>
+<section id="files" role="tabpanel" aria-labelledby="tab-files">
+<article class="card files-card">
+  <div class="drop" id="drop">
+    <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    <h2>Converteix àudios a MP3</h2>
+    <p class="muted">Arrossega arxius d’àudio o vídeo aquí, o selecciona’ls del Mac.</p>
+    <button id="add" class="primary">Afegeix arxius</button>
+  </div>
+  <div id="queue" hidden>
+    <div class="queue-actions"><button id="add-more" class="secondary">Afegeix més arxius</button><button id="clear" class="secondary">Buida la llista</button></div>
+    <ul id="file-list"></ul>
+  </div>
+  <div class="card-footer">
+    <div class="feedback-slot">
+      <div id="file-progress" class="progress-box" hidden>
+        <div class="progress-meta">
+          <span id="file-progress-stage" class="progress-stage">Convertint…</span>
+          <span class="progress-right"><span id="file-progress-detail" class="progress-detail"></span><strong id="file-progress-pct" class="progress-pct">0%</strong></span>
+        </div>
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="file-progress-bar">
+          <div id="file-progress-fill" class="progress-fill"></div>
+        </div>
+      </div>
+      <p id="file-status" class="status" role="status" aria-live="polite"></p>
+    </div>
+    <div class="file-actions"><button id="file-details" class="secondary" hidden>Detalls</button><button id="reveal" class="secondary" hidden>Mostra a la carpeta</button><button id="file-convert" class="primary" disabled>Converteix a MP3</button></div>
+  </div>
+</article>
+</section>
+<section id="links" role="tabpanel" aria-labelledby="tab-links" hidden>
 <article class="card link-card">
 <div class="link-intro"><div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><h2>Un enllaç. El teu àudio o vídeo.</h2><p class="muted">YouTube, X, Instagram, TikTok o Spotify.</p></div>
 <div class="format-bar" role="group" aria-label="Format i qualitat">
   <div class="format-toggle" role="radiogroup" aria-label="Format de sortida">
-    <button type="button" id="fmt-mp3" class="format-btn selected" role="radio" aria-checked="true">Àudio</button>
-    <button type="button" id="fmt-mp4" class="format-btn" role="radio" aria-checked="false">Vídeo</button>
+    <button type="button" id="fmt-mp3" class="format-btn selected" role="radio" aria-checked="true" tabindex="0">Àudio</button>
+    <button type="button" id="fmt-mp4" class="format-btn" role="radio" aria-checked="false" tabindex="-1">Vídeo</button>
   </div>
   <div id="quality-wrap" class="quality-wrap" hidden>
     <label for="link-quality">Qualitat</label>
@@ -26,21 +54,23 @@
 </div>
 <label for="link-url" class="input-label">Enllaç del vídeo o de la cançó</label>
 <div class="entry link-entry"><input id="link-url" type="url" placeholder="Enganxa l’enllaç aquí" spellcheck="false" autocomplete="off" aria-describedby="link-hint"><button id="link-convert" class="primary" disabled>Converteix a MP3</button></div>
-<div class="platform-line" aria-live="polite"><span id="platform-badge" class="platform-badge" hidden><img id="platform-logo" alt=""><span id="platform-name"></span></span><span id="link-hint" class="muted">Reconeixerem la plataforma automàticament.</span></div>
+<div class="platform-line" aria-live="polite"><span id="platform-badge" class="platform-badge" hidden><img id="platform-logo" alt="" aria-hidden="true"><span id="platform-name"></span></span><span id="link-hint" class="muted">Reconeixerem la plataforma automàticament.</span></div>
 <p id="spotify-note" class="muted source-note" hidden>Spotify: busquem la mateixa cançó a YouTube. L’àudio es descarrega de YouTube.</p>
 <div class="link-footer">
-  <div id="link-progress" class="progress-box" hidden aria-live="polite">
-    <div class="progress-meta">
-      <span id="progress-stage" class="progress-stage">Connectant…</span>
-      <span class="progress-right"><span id="progress-detail" class="progress-detail"></span><strong id="progress-pct" class="progress-pct">0%</strong></span>
+  <div class="feedback-slot">
+    <div id="link-progress" class="progress-box" hidden>
+      <div class="progress-meta">
+        <span id="progress-stage" class="progress-stage">Connectant…</span>
+        <span class="progress-right"><span id="progress-detail" class="progress-detail"></span><strong id="progress-pct" class="progress-pct">0%</strong></span>
+      </div>
+      <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar">
+        <div id="progress-fill" class="progress-fill"></div>
+      </div>
     </div>
-    <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar">
-      <div id="progress-fill" class="progress-fill"></div>
-    </div>
+    <p id="link-status" class="status" role="status" aria-live="polite"></p>
   </div>
-  <p id="link-status" class="status" role="status" aria-live="polite"></p>
   <div class="link-buttons"><button id="auth" class="secondary" hidden>Inicia sessió a Instagram</button><button id="link-details" class="secondary" hidden>Detalls</button><button id="link-download" class="primary" hidden>Descarrega MP3</button></div>
 </div>
 </article>
-<p id="preview-note" class="muted preview-note" hidden>Previsualització de la interfície · Obre l’app de Mac per convertir i desar àudios.</p>
+<p id="preview-note" class="muted preview-note" hidden>Previsualització de la interfície. Obre l’app de Mac per convertir i desar àudios.</p>
 </section></main><script src="platforms.js"></script><script src="app.js"></script></body></html>

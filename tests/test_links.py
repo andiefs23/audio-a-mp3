@@ -65,8 +65,11 @@ class Links(unittest.TestCase):
         self.assertEqual(D.normalize_quality('invalid'), 'best')
         for q in ('2160', '1440', '1080', '720', '480', '360'):
             sel = D.mp4_format_selector(q, social=False)
-            self.assertIn(f'height<={q}', sel)
+            self.assertIn(f'height<={q}][aspect_ratio>=1]', sel)
+            self.assertIn(f'width<={q}][aspect_ratio<1]', sel)
             self.assertNotIn('avc1', sel)
+        social_sel = D.mp4_format_selector('1080', social=True)
+        self.assertIn('width<=1080][aspect_ratio<1]', social_sel)
         best_sel = D.mp4_format_selector('best', social=False)
         self.assertNotIn('height<=', best_sel)
         self.assertNotIn('avc1', best_sel)
@@ -80,6 +83,7 @@ class Links(unittest.TestCase):
         self.assertTrue(D.is_quicktime_video_codec('hvc1.1.6.L120.90'))
         self.assertFalse(D.is_quicktime_video_codec('av01.0.13M.10'))
         self.assertFalse(D.is_quicktime_video_codec('vp09.00.51.08'))
+        self.assertFalse(D.is_quicktime_video_codec(None))
 
     def test_extract_available_qualities(self):
         formats = [
@@ -115,6 +119,90 @@ class Links(unittest.TestCase):
                 self.assertEqual(hit4k['requested_formats'][1]['format_id'], '140')
                 hit1080 = D.load_probe_cache(url, '1080')
                 self.assertEqual(hit1080['requested_formats'][0]['format_id'], '137')
+                hit_mp3 = D.load_probe_cache(url, media_format='mp3')
+                self.assertIsNotNone(hit_mp3)
+                self.assertEqual(hit_mp3['audio_format']['format_id'], '140')
+                # Multi-URL LRU keeps previous URL when a second URL is cached
+                url2 = 'https://youtu.be/jNQXAC9IVRw'
+                D.save_probe_cache(url2, info)
+                self.assertIsNotNone(D.load_probe_cache(url, '1080'))
+                self.assertIsNotNone(D.load_probe_cache(url2, '2160'))
+
+    def test_fast_download_stream_parallel_range_http(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+        payload = bytes(range(256)) * 1024  # 256 KB deterministic payload
+
+        failed_once = {'done': False}
+
+        class RangeHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                rng = self.headers.get('Range', '')
+                # Simulate a transient 503 on the very first request to verify retry + byte accounting
+                if not failed_once['done']:
+                    failed_once['done'] = True
+                    self.send_response(503)
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
+                if rng.startswith('bytes='):
+                    s_str, _, e_str = rng[6:].partition('-')
+                    start = int(s_str)
+                    end = int(e_str) if e_str else len(payload) - 1
+                    chunk = payload[start:end + 1]
+                    self.send_response(206)
+                    self.send_header('Content-Range', f'bytes {start}-{end}/{len(payload)}')
+                    self.send_header('Content-Length', str(len(chunk)))
+                    self.end_headers()
+                    self.wfile.write(chunk)
+                else:
+                    self.send_response(200)
+                    self.send_header('Content-Length', str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), RangeHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                work = Path(td)
+                dest = work / 'out.bin'
+                ok = D.fast_download_stream(
+                    f'http://127.0.0.1:{port}/video.mp4', {}, dest, len(payload), work,
+                    workers=4, chunk_size=65536,
+                )
+                self.assertTrue(ok)
+                self.assertEqual(dest.read_bytes(), payload)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_local_files_conversion_and_apfs_publish(self):
+        ffmpeg = ROOT / 'macos/bin/ffmpeg'
+        if not ffmpeg.is_file():
+            self.skipTest('FFmpeg is required for LocalFiles test')
+        from core import LocalFiles
+        import time
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            wav = base / 'sample.wav'
+            subprocess.run([str(ffmpeg), '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', str(wav)], check=True)
+            lf = LocalFiles(ffmpeg)
+            lf.add([str(wav)])
+            lf.start()
+            deadline = time.monotonic() + 15
+            while lf.busy and time.monotonic() < deadline:
+                lf.tick()
+                time.sleep(0.05)
+            self.assertFalse(lf.busy)
+            self.assertEqual(lf.items[0]['status'], 'Completat')
+            self.assertTrue(Path(lf.output).is_file())
+            self.assertEqual(Path(lf.output).suffix, '.mp3')
+            self.assertTrue(wav.is_file())
 
     def test_extract_quality_details_estimates_times(self):
         info = {
@@ -161,7 +249,7 @@ class Links(unittest.TestCase):
             urls = [URLS[0][0], URLS[2][0], URLS[4][0], 'https://open.spotify.com/track/' + track.id, URLS[7][0]]
             for i, url in enumerate(urls):
                 work = base / str(i); work.mkdir()
-                with self.subTest(url=url), patch.object(yt_dlp, 'YoutubeDL', Extractor), patch.object(D, 'options', return_value={}), patch.object(S, 'resolve', return_value=(track, info)):
+                with self.subTest(url=url), patch.object(D, 'PROBE_CACHE_PATH', base / 'no-cache.json'), patch.object(yt_dlp, 'YoutubeDL', Extractor), patch.object(D, 'options', return_value={}), patch.object(S, 'resolve', return_value=(track, info)):
                     ready = D.download(url, work / 'ready', work, ffmpeg)
                     self.assertTrue(ready.is_file())
                     self.assertEqual(ready.suffix, '.mp3')
@@ -206,7 +294,7 @@ class Links(unittest.TestCase):
             video_urls = [URLS[0][0], URLS[2][0], URLS[4][0], URLS[7][0]]
             for i, url in enumerate(video_urls):
                 work = base / f'v{i}'; work.mkdir()
-                with self.subTest(url=url), patch.object(yt_dlp, 'YoutubeDL', Extractor), patch.object(D, 'options', return_value={}):
+                with self.subTest(url=url), patch.object(D, 'PROBE_CACHE_PATH', base / 'no-cache.json'), patch.object(yt_dlp, 'YoutubeDL', Extractor), patch.object(D, 'options', return_value={}):
                     ready = D.download(url, work / 'ready', work, ffmpeg, media_format='mp4', quality='720')
                     self.assertTrue(ready.is_file())
                     self.assertEqual(ready.suffix, '.mp4')

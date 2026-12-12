@@ -26,13 +26,24 @@ const QUALITY_NAMES = {
 function tab(name) {
   current = name;
   for (const n of ['files', 'links']) {
-    $(n).hidden = n !== name;
-    $('tab-' + n).classList.toggle('selected', n === name);
-    $('tab-' + n).setAttribute('aria-selected', String(n === name));
+    const active = n === name;
+    $(n).hidden = !active;
+    $('tab-' + n).classList.toggle('selected', active);
+    $('tab-' + n).setAttribute('aria-selected', String(active));
+    $('tab-' + n).tabIndex = active ? 0 : -1;
   }
 }
 $('tab-files').onclick = () => tab('files');
 $('tab-links').onclick = () => tab('links');
+for (const [id, other] of [['tab-files', 'tab-links'], ['tab-links', 'tab-files']]) {
+  $(id).onkeydown = e => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      $(other).focus();
+      $(other).click();
+    }
+  };
+}
 for (const id of ['add', 'add-more']) $(id).onclick = () => send('add');
 $('clear').onclick = () => send('clear');
 $('file-convert').onclick = () => send('convertFiles');
@@ -47,7 +58,8 @@ function invalidatePrepared() {
 function scheduleProbe() {
   clearTimeout(probeTimer);
   const url = $('link-url').value.trim();
-  if (!native || selectedFormat !== 'mp4' || activeIndex !== 0 || !url) return;
+  // Probe YouTube in both MP3 and MP4 modes so both formats hit the warm probe cache.
+  if (!native || activeIndex !== 0 || !url) return;
   probeTimer = setTimeout(() => send('probe', {url}), 60);
 }
 
@@ -125,7 +137,6 @@ function renderLink() {
   $('platform-badge').hidden = !platform;
   if (platform) {
     $('platform-logo').src = platform.logo;
-    $('platform-logo').alt = platform.name;
     $('platform-name').textContent = platform.name;
   }
   $('link-hint').hidden = Boolean(platform);
@@ -133,9 +144,11 @@ function renderLink() {
 
   $('fmt-mp3').classList.toggle('selected', !isVideo);
   $('fmt-mp3').setAttribute('aria-checked', String(!isVideo));
+  $('fmt-mp3').tabIndex = !isVideo ? 0 : -1;
   $('fmt-mp3').disabled = busy;
   $('fmt-mp4').classList.toggle('selected', isVideo);
   $('fmt-mp4').setAttribute('aria-checked', String(isVideo));
+  $('fmt-mp4').tabIndex = isVideo ? 0 : -1;
   $('fmt-mp4').disabled = busy || !videoAllowed;
   $('quality-wrap').hidden = !isVideo;
   syncQualityOptions(url);
@@ -143,6 +156,7 @@ function renderLink() {
 
   $('spotify-note').hidden = activeIndex !== 3;
   $('link-convert').textContent = busy ? 'Atura' : (isVideo ? 'Prepara MP4' : 'Converteix a MP3');
+  $('link-convert').classList.toggle('stop', busy);
   $('link-convert').disabled = !native || activeIndex < 0;
   const readyIsVideo = row && row.readyFormat === 'mp4';
   $('link-download').hidden = !(row && row.ready);
@@ -157,11 +171,13 @@ function renderLink() {
     $('progress-stage').textContent = prog.stage || 'Processant…';
     $('progress-detail').textContent = prog.detail || '';
     $('progress-pct').textContent = prog.indeterminate ? '' : (pct + '%');
-    $('progress-bar').setAttribute('aria-valuenow', String(pct));
+    if (prog.indeterminate) $('progress-bar').removeAttribute('aria-valuenow');
+    else $('progress-bar').setAttribute('aria-valuenow', String(pct));
     $('progress-fill').classList.toggle('indeterminate', Boolean(prog.indeterminate));
     $('progress-fill').style.width = prog.indeterminate ? '' : (pct + '%');
   }
   $('link-status').textContent = row ? row.message : '';
+  $('link-status').classList.toggle('error', Boolean(row && row.error));
   $('auth').hidden = activeIndex !== 2;
   $('auth').textContent = linkState && linkState.connected ? 'Desconnecta Instagram' : 'Inicia sessió a Instagram';
   $('auth').disabled = busy || !native;
@@ -188,6 +204,15 @@ $('fmt-mp4').onclick = () => {
   renderLink();
   scheduleProbe();
 };
+for (const [id, other] of [['fmt-mp3', 'fmt-mp4'], ['fmt-mp4', 'fmt-mp3']]) {
+  $(id).onkeydown = e => {
+    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key) && !$(other).disabled) {
+      e.preventDefault();
+      $(other).focus();
+      $(other).click();
+    }
+  };
+}
 $('link-quality').onchange = () => {
   selectedQuality = $('link-quality').value;
   userPickedQuality = true;
@@ -195,6 +220,7 @@ $('link-quality').onchange = () => {
   renderLink();
 };
 $('link-convert').onclick = () => {
+  clearTimeout(probeTimer);
   const platform = LinkPlatforms.platforms[activeIndex];
   const effectiveFormat = (!platform || platform.video !== false) ? selectedFormat : 'mp3';
   send('prepare', {row: activeIndex, url: $('link-url').value.trim(), format: effectiveFormat, quality: selectedQuality});
@@ -216,8 +242,23 @@ window.render = state => {
     name.textContent = item.name; name.title = item.path; status.textContent = item.status;
     li.append(name, status); $('file-list').append(li);
   }
+  const fprog = f.busy && f.progress ? f.progress : null;
+  $('file-progress').hidden = !fprog;
+  $('file-status').hidden = Boolean(fprog);
+  if (fprog) {
+    const pct = Math.max(0, Math.min(100, Number(fprog.percent) || 0));
+    $('file-progress-stage').textContent = fprog.stage || 'Convertint…';
+    $('file-progress-detail').textContent = fprog.detail || '';
+    $('file-progress-pct').textContent = fprog.indeterminate ? '' : (pct + '%');
+    if (fprog.indeterminate) $('file-progress-bar').removeAttribute('aria-valuenow');
+    else $('file-progress-bar').setAttribute('aria-valuenow', String(pct));
+    $('file-progress-fill').classList.toggle('indeterminate', Boolean(fprog.indeterminate));
+    $('file-progress-fill').style.width = fprog.indeterminate ? '' : (pct + '%');
+  }
   $('file-status').textContent = f.message;
+  $('file-status').classList.toggle('error', Boolean(f.error));
   $('file-convert').textContent = f.busy ? 'Atura' : 'Converteix a MP3';
+  $('file-convert').classList.toggle('stop', Boolean(f.busy));
   $('file-convert').disabled = !f.items.length;
   for (const id of ['clear', 'add', 'add-more']) $(id).disabled = f.busy;
   $('reveal').hidden = !f.output;

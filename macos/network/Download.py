@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.parse
 
@@ -17,7 +18,7 @@ NETWORK_INFO = "Transport estàndard"
 
 
 def atomic_text(path: Path, text: str) -> None:
-    temp = path.with_suffix('.writing')
+    temp = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.writing')
     temp.write_text(text, encoding='utf-8', newline='\n')
     os.replace(temp, path)
 
@@ -63,12 +64,23 @@ def mp4_format_selector(quality: str, social: bool = False) -> str:
         if social:
             return 'best[protocol=https][ext=mp4]/best[protocol=http][ext=mp4]/bestvideo+bestaudio/best'
         return 'bestvideo+bestaudio/best'
+    # Orientation-aware cap: landscape uses height<=q (aspect_ratio>=1), vertical 9:16 uses width<=q (aspect_ratio<1)
+    # so a 1080x1920 Short/Reel/TikTok is never degraded to 480x854.
     if social:
         return (
-            f'best[protocol=https][ext=mp4][height<={q}]/best[protocol=http][ext=mp4][height<={q}]/'
+            f'best[protocol=https][ext=mp4][height<={q}][aspect_ratio>=1]/'
+            f'best[protocol=https][ext=mp4][width<={q}][aspect_ratio<1]/'
+            f'best[protocol=http][ext=mp4][height<={q}][aspect_ratio>=1]/'
+            f'best[protocol=http][ext=mp4][width<={q}][aspect_ratio<1]/'
+            f'bestvideo[height<={q}][aspect_ratio>=1]+bestaudio/'
+            f'bestvideo[width<={q}][aspect_ratio<1]+bestaudio/'
             f'bestvideo[height<={q}]+bestaudio/best[height<={q}]/best'
         )
-    return f'bestvideo[height<={q}]+bestaudio/best[height<={q}]/best'
+    return (
+        f'bestvideo[height<={q}][aspect_ratio>=1]+bestaudio/'
+        f'bestvideo[width<={q}][aspect_ratio<1]+bestaudio/'
+        f'bestvideo[height<={q}]+bestaudio/best[height<={q}]/best'
+    )
 
 
 def mp4_format_sort(quality: str) -> list[str]:
@@ -110,6 +122,18 @@ def extract_available_qualities(formats: list[dict] | None) -> list[int]:
     return sorted(found, reverse=True)
 
 
+def ytdlp_cache_dir() -> str:
+    if __import__('sys').platform == 'darwin':
+        base = Path.home() / 'Library/Caches/AudioMp3/yt-dlp'
+    else:
+        base = Path(tempfile.gettempdir()) / 'AudioMp3-ytdlp-cache'
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        return str(base)
+    except OSError:
+        return str(Path(tempfile.gettempdir()) / 'AudioMp3-ytdlp-cache')
+
+
 PROBE_CACHE_PATH = Path(tempfile.gettempdir()) / f'AudioMp3-probe-cache-{os.getuid() if hasattr(os, "getuid") else 0}.json'
 PROBE_CACHE_TTL = 600.0
 
@@ -137,31 +161,75 @@ def save_probe_cache(url: str, info: dict | None) -> None:
             'http_headers': f.get('http_headers'),
             'format_note': f.get('format_note'),
         })
-    cache = {
-        'ts': time.time(),
+    now = time.time()
+    entries = {}
+    try:
+        if PROBE_CACHE_PATH.is_file():
+            old = json.loads(PROBE_CACHE_PATH.read_text(encoding='utf-8'))
+            if isinstance(old, dict) and isinstance(old.get('entries'), dict):
+                entries = {
+                    k: v for k, v in old['entries'].items()
+                    if isinstance(v, dict) and now - float(v.get('ts') or 0) <= PROBE_CACHE_TTL
+                }
+    except (OSError, ValueError, TypeError):
+        entries = {}
+    entries[url] = {
+        'ts': now,
         'url': url,
         'title': clean_line(info.get('title') or ''),
         'duration': info.get('duration') or 0,
         'formats': slim_formats,
     }
+    # Keep LRU of last 10 URLs
+    if len(entries) > 10:
+        ordered = sorted(entries.items(), key=lambda kv: float(kv[1].get('ts') or 0), reverse=True)[:10]
+        entries = dict(ordered)
     try:
-        atomic_text(PROBE_CACHE_PATH, json.dumps(cache, ensure_ascii=False))
+        atomic_text(PROBE_CACHE_PATH, json.dumps({'entries': entries}, ensure_ascii=False))
         PROBE_CACHE_PATH.chmod(0o600)
     except OSError:
         pass
 
 
-def load_probe_cache(url: str, quality: str) -> dict | None:
-    """Resolve best video + audio streams instantly from recent probe cache (< 1 ms connect!)."""
+def load_probe_cache(url: str, quality: str = 'best', media_format: str = 'mp4') -> dict | None:
+    """Resolve best streams instantly from multi-URL LRU probe cache (< 1 ms connect!)."""
     try:
         if not PROBE_CACHE_PATH.is_file():
             return None
-        data = json.loads(PROBE_CACHE_PATH.read_text(encoding='utf-8'))
-        if data.get('url') != url or time.time() - float(data.get('ts') or 0) > PROBE_CACHE_TTL:
+        raw = json.loads(PROBE_CACHE_PATH.read_text(encoding='utf-8'))
+        data = (raw.get('entries') or {}).get(url) if isinstance(raw.get('entries'), dict) else (raw if raw.get('url') == url else None)
+        if not isinstance(data, dict) or time.time() - float(data.get('ts') or 0) > PROBE_CACHE_TTL:
             return None
         formats = data.get('formats') or []
     except (OSError, ValueError, TypeError):
         return None
+
+    def is_direct(f: dict) -> bool:
+        return (
+            f.get('protocol') in ('http', 'https')
+            and str(f.get('url') or '').startswith('https://')
+            and int(f.get('filesize') or 0) > 0
+        )
+
+    audios = [
+        f for f in formats
+        if is_direct(f) and f.get('vcodec') in (None, 'none') and f.get('acodec') not in (None, 'none')
+    ]
+    if not audios:
+        return None
+
+    def audio_rank(f: dict) -> tuple:
+        ac = str(f.get('acodec') or '').lower()
+        is_m4a = 1 if f.get('ext') == 'm4a' or ac.startswith('mp4a') else 0
+        return (is_m4a, float(f.get('abr') or f.get('tbr') or 0))
+
+    best_a = max(audios, key=audio_rank)
+    if normalize_media_format(media_format) == 'mp3':
+        return {
+            'title': data.get('title') or 'Àudio',
+            'duration': data.get('duration') or 0,
+            'audio_format': best_a,
+        }
 
     q = normalize_quality(quality)
     max_h = None if q == 'best' else int(q)
@@ -171,23 +239,12 @@ def load_probe_cache(url: str, quality: str) -> dict | None:
         w = f.get('width') or 0
         return min(w, h) if (w and h > w) else h
 
-    def is_direct(f: dict) -> bool:
-        return (
-            f.get('protocol') in ('http', 'https')
-            and str(f.get('url') or '').startswith('https://')
-            and int(f.get('filesize') or 0) > 0
-        )
-
     videos = [
         f for f in formats
         if is_direct(f) and f.get('vcodec') not in (None, 'none')
         and (max_h is None or height_of(f) <= max_h)
     ]
-    audios = [
-        f for f in formats
-        if is_direct(f) and f.get('vcodec') in (None, 'none') and f.get('acodec') not in (None, 'none')
-    ]
-    if not videos or not audios:
+    if not videos:
         return None
 
     def video_rank(f: dict) -> tuple:
@@ -196,17 +253,10 @@ def load_probe_cache(url: str, quality: str) -> dict | None:
         is_avc = 1 if vc.startswith(('avc', 'h264')) else 0
         is_vp9 = 1 if vc.startswith('vp') else 0
         is_mp4 = 1 if f.get('ext') == 'mp4' else 0
-        # For <=1080p, H.264/MP4 wins (0s copy); for >1080p, VP9 wins over AV1 (faster hardware transcode).
         codec_pref = (is_avc, is_mp4, is_vp9) if h <= 1080 else (is_avc, is_vp9, is_mp4)
         return (h, *codec_pref, float(f.get('fps') or 0), float(f.get('tbr') or 0))
 
-    def audio_rank(f: dict) -> tuple:
-        ac = str(f.get('acodec') or '').lower()
-        is_m4a = 1 if f.get('ext') == 'm4a' or ac.startswith('mp4a') else 0
-        return (is_m4a, float(f.get('abr') or f.get('tbr') or 0))
-
     best_v = max(videos, key=video_rank)
-    best_a = max(audios, key=audio_rank)
     return {
         'title': data.get('title') or 'Vídeo',
         'duration': data.get('duration') or 0,
@@ -430,7 +480,7 @@ def options(work: Path, url: str, qjs: Path | None = None, media_format: str = '
         'outtmpl': str(work / 'media' / 'source.%(ext)s'),
         'socket_timeout': 20, 'retries': 3, 'fragment_retries': 3, 'extractor_retries': 3,
         'concurrent_fragment_downloads': 16,
-        'cachedir': False, 'progress_hooks': [progress], 'compat_opts': set(),
+        'cachedir': ytdlp_cache_dir(), 'progress_hooks': [progress], 'compat_opts': set(),
         'js_runtimes': {'quickjs': {'path': str(qjs or ROOT.parent / 'bin' / 'qjs')}},
         'overwrites': False,
         'match_filter': lambda info, incomplete=False: 'Aquest directe encara no s’ha acabat. Torna-ho a provar quan el vídeo estigui publicat.' if info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming') else None,
@@ -485,7 +535,7 @@ def publish(source: Path, output: Path, title: str, work: Path, ext: str = '.mp3
                 return target
             except FileExistsError:
                 continue
-        raise ValueError('Hi ha massa fitxers amb el mateix nom a la carpeta de destinació.')
+        raise ValueError('Hi ha massa arxius amb el mateix nom a la carpeta de destinació.')
     finally:
         partial.unlink(missing_ok=True)
         (work / 'partial.txt').unlink(missing_ok=True)
@@ -526,7 +576,7 @@ def validate_mp4(media: Path) -> None:
             raise MediaConversionError('El vídeo ha arribat incomplet. Torna-ho a provar.', f'MP4 sense informació de lectura (moov): {size} bytes.', 'incomplete')
 
 
-def convert_media(media: Path, converted: Path, ffmpeg: Path, metadata: dict | None = None) -> None:
+def convert_media(media: Path, converted: Path, ffmpeg: Path, metadata: dict | None = None, *, work: Path | None = None, duration: float = 0.0, pct_start: float = 65.0, pct_end: float = 98.0) -> None:
     command = [str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-nostdin', '-n', '-i', str(media), '-map', '0:a:0', '-vn', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '320k']
     if metadata:
         for key in ('title', 'artist', 'comment'):
@@ -534,34 +584,48 @@ def convert_media(media: Path, converted: Path, ffmpeg: Path, metadata: dict | N
                 command += ['-metadata', key + '=' + clean_line(metadata[key])]
         command += ['-id3v2_version', '3']
     command.append(str(converted))
-    result = subprocess.run(command, capture_output=True, timeout=3600, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
-    if not result.returncode:
+    flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+    returncode, detail = run_ffmpeg_with_progress(command, work, duration, 'Convertint a MP3…', flags, pct_start=pct_start, pct_end=pct_end)
+    if not returncode:
         return
-    detail = result.stderr.decode('utf-8', errors='replace').strip()
     detail = detail.replace(str(media), '[vídeo temporal]').replace(str(converted), '[àudio temporal]')[-1500:]
     lower = detail.lower()
     if 'matches no streams' in lower or 'does not contain any stream' in lower:
-        message, kind = 'El fitxer de vídeo descarregat no conté cap pista d’àudio.', 'no_audio'
+        message, kind = 'L’arxiu de vídeo descarregat no conté cap pista d’àudio.', 'no_audio'
     elif any(word in lower for word in ('no such file', 'error opening input', 'could not open')):
-        message, kind = 'No s’ha pogut obrir o llegir el fitxer de vídeo.', 'input'
+        message, kind = 'No s’ha pogut obrir o llegir l’arxiu de vídeo.', 'input'
     elif any(word in lower for word in ('permission denied', 'no space left', 'access is denied', 'error opening output')):
         message, kind = 'No s’ha pogut escriure l’àudio convertit.', 'output'
     else:
         message, kind = 'No s’ha pogut convertir aquest format de vídeo.', 'conversion'
-    raise MediaConversionError(message, f'FFmpeg (codi {result.returncode}): {detail or "sense detall addicional"}', kind)
+    raise MediaConversionError(message, f'FFmpeg (codi {returncode}): {detail or "sense detall addicional"}', kind)
 
 
 def is_quicktime_video_codec(vcodec: str | None) -> bool:
     if not vcodec:
-        return True
+        return False
     v = vcodec.lower()
     return v.startswith(('avc', 'h264', 'hvc1', 'hev1', 'hevc', 'h265'))
 
 
+def detect_codecs(media: Path, ffmpeg: Path) -> tuple[str | None, str | None]:
+    """Inspect real (video_codec, audio_codec) of a local file in a single ffmpeg -i call."""
+    try:
+        res = subprocess.run([str(ffmpeg), '-hide_banner', '-i', str(media)], capture_output=True, text=True, errors='replace', timeout=10)
+        stderr = res.stderr or ''
+        vm = re.search(r'Stream\s+#\d+:\d+[^:]*:\s*Video:\s*([A-Za-z0-9_]+)', stderr)
+        am = re.search(r'Stream\s+#\d+:\d+[^:]*:\s*Audio:\s*([A-Za-z0-9_]+)', stderr)
+        return (vm.group(1).lower() if vm else None, am.group(1).lower() if am else 'none')
+    except (OSError, subprocess.SubprocessError):
+        return (None, None)
+
+
 def is_quicktime_audio_codec(acodec: str | None) -> bool:
-    if not acodec or acodec.lower() == 'none':
-        return True
+    if not acodec:
+        return False
     a = acodec.lower()
+    if a == 'none':
+        return True
     return a.startswith(('mp4a', 'aac', 'alac', 'mp3'))
 
 
@@ -574,33 +638,44 @@ def run_ffmpeg_with_progress(
     pct_start: float = 38.0,
     pct_end: float = 98.0,
 ) -> tuple[int, str]:
-    """Run FFmpeg and report live percentage progress mapped onto [pct_start, pct_end]."""
+    """Run FFmpeg and report live percentage progress mapped onto [pct_start, pct_end] without stderr pipe deadlock."""
     if not work or not duration or duration <= 0:
         res = subprocess.run(cmd, capture_output=True, timeout=3600, creationflags=flags)
         return res.returncode, res.stderr.decode('utf-8', errors='replace').strip()
+    err_path = work / 'ffmpeg.err'
     full_cmd = cmd[:-1] + ['-progress', 'pipe:1', '-nostats', cmd[-1]]
-    proc = subprocess.Popen(full_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace', creationflags=flags)
-    last_update = 0.0
+    with err_path.open('wb') as err_file:
+        proc = subprocess.Popen(full_cmd, stdout=subprocess.PIPE, stderr=err_file, text=True, errors='replace', creationflags=flags)
+        last_update = 0.0
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                if line.startswith('out_time_us='):
+                    try:
+                        us = int(line.split('=', 1)[1].strip())
+                        now = time.monotonic()
+                        if now - last_update >= 0.2:
+                            last_update = now
+                            ratio = min(0.99, max(0.0, (us / 1_000_000.0) / duration))
+                            pct = pct_start + ratio * (pct_end - pct_start)
+                            set_progress(work, pct, label)
+                    except ValueError:
+                        pass
+            proc.wait(timeout=3600)
+        except Exception:
+            proc.kill()
+            proc.wait()
+            raise
+        finally:
+            if proc.stdout:
+                proc.stdout.close()
     try:
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            if line.startswith('out_time_us='):
-                try:
-                    us = int(line.split('=', 1)[1].strip())
-                    now = time.monotonic()
-                    if now - last_update >= 0.2:
-                        last_update = now
-                        ratio = min(0.99, max(0.0, (us / 1_000_000.0) / duration))
-                        pct = pct_start + ratio * (pct_end - pct_start)
-                        set_progress(work, pct, label)
-                except ValueError:
-                    pass
-        _, err = proc.communicate(timeout=3600)
-        return proc.returncode, (err or '').strip()
-    except Exception:
-        proc.kill()
-        proc.wait()
-        raise
+        err_txt = err_path.read_text(encoding='utf-8', errors='replace').strip()
+    except OSError:
+        err_txt = ''
+    finally:
+        err_path.unlink(missing_ok=True)
+    return proc.returncode, err_txt
 
 
 def mux_video_audio_mp4(
@@ -613,23 +688,50 @@ def mux_video_audio_mp4(
     acodec_hint: str | None = None,
     work: Path | None = None,
     duration: float = 0.0,
+    pct_start: float = 38.0,
+    pct_end: float = 98.0,
 ) -> None:
-    """Fast-mode stream-copy mux (< 1 s, zero re-encoding); hardware fallback only if container rejects codecs."""
+    """Fast stream-copy mux when QuickTime-compatible; hardware VideoToolbox H.264 encode for AV1/VP9."""
     flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
     inputs = ['-i', str(video)] + (['-i', str(audio)] if audio else [])
     maps = ['-map', '0:v:0', '-map', '1:a:0'] if audio else ['-map', '0:v:0', '-map', '0:a:0?']
 
-    qt_video = is_quicktime_video_codec(vcodec_hint)
-    qt_audio = is_quicktime_audio_codec(acodec_hint)
+    effective_vcodec = vcodec_hint
+    effective_acodec = acodec_hint
+    if not effective_vcodec or (audio is None and not effective_acodec):
+        det_v, det_a = detect_codecs(video, ffmpeg)
+        effective_vcodec = effective_vcodec or det_v
+        if audio is None:
+            effective_acodec = effective_acodec or det_a
+    if audio is not None and not effective_acodec:
+        _, det_a = detect_codecs(audio, ffmpeg)
+        effective_acodec = effective_acodec or det_a
+    qt_video = is_quicktime_video_codec(effective_vcodec)
+    qt_audio = is_quicktime_audio_codec(effective_acodec)
+    hevc_tag = ['-tag:v', 'hvc1'] if (effective_vcodec or '').lower().startswith(('hevc', 'h265', 'hev1', 'hvc1')) else []
 
     # Instant stream copy when video & audio are already QuickTime-compatible (1080p/TikTok/IG/X).
     if qt_video and qt_audio:
         copy_cmd = [
             str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
-            *inputs, *maps, '-c', 'copy', '-movflags', '+faststart', str(converted),
+            *inputs, *maps, '-c', 'copy', *hevc_tag, '-movflags', '+faststart', str(converted),
         ]
         result = subprocess.run(copy_cmd, capture_output=True, timeout=3600, creationflags=flags)
         if not result.returncode and converted.is_file() and converted.stat().st_size > 0:
+            return
+        converted.unlink(missing_ok=True)
+
+    # If video is already QuickTime-compatible (H.264/HEVC) and only audio needs AAC, copy video without re-encoding!
+    if qt_video and not qt_audio:
+        audio_only_cmd = [
+            str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+            *inputs, *maps, '-c:v', 'copy', *hevc_tag, '-c:a', 'aac', '-b:a', '192k',
+            '-movflags', '+faststart', str(converted),
+        ]
+        acode, _ = run_ffmpeg_with_progress(
+            audio_only_cmd, work, duration, 'Preparant el vídeo…', flags, pct_start=pct_start, pct_end=pct_end
+        )
+        if not acode and converted.is_file() and converted.stat().st_size > 0:
             return
         converted.unlink(missing_ok=True)
 
@@ -649,7 +751,7 @@ def mux_video_audio_mp4(
             '-movflags', '+faststart', str(converted),
         ]
         last_code, last_err = run_ffmpeg_with_progress(
-            transcode_cmd, work, duration, 'Preparant el vídeo…', flags, pct_start=38.0, pct_end=98.0
+            transcode_cmd, work, duration, 'Preparant el vídeo…', flags, pct_start=pct_start, pct_end=pct_end
         )
         if not last_code and converted.is_file() and converted.stat().st_size > 0:
             return
@@ -658,9 +760,9 @@ def mux_video_audio_mp4(
         detail = detail.replace(str(audio), '[àudio temporal]')
     lower = detail.lower()
     if 'matches no streams' in lower or 'does not contain any stream' in lower:
-        message, kind = 'El fitxer descarregat no conté cap pista de vídeo.', 'no_video'
+        message, kind = 'L’arxiu descarregat no conté cap pista de vídeo.', 'no_video'
     elif any(word in lower for word in ('no such file', 'error opening input', 'could not open')):
-        message, kind = 'No s’ha pogut obrir o llegir el fitxer de vídeo.', 'input'
+        message, kind = 'No s’ha pogut obrir o llegir l’arxiu de vídeo.', 'input'
     elif any(word in lower for word in ('permission denied', 'no space left', 'access is denied', 'error opening output')):
         message, kind = 'No s’ha pogut escriure el vídeo MP4.', 'output'
     else:
@@ -668,8 +770,8 @@ def mux_video_audio_mp4(
     raise MediaConversionError(message, f'FFmpeg (codi {last_code}): {detail or "sense detall addicional"}', kind)
 
 
-def convert_video_mp4(media: Path, converted: Path, ffmpeg: Path, *, vcodec_hint: str | None = None, acodec_hint: str | None = None, work: Path | None = None, duration: float = 0.0) -> None:
-    mux_video_audio_mp4(media, None, converted, ffmpeg, vcodec_hint=vcodec_hint, acodec_hint=acodec_hint, work=work, duration=duration)
+def convert_video_mp4(media: Path, converted: Path, ffmpeg: Path, *, vcodec_hint: str | None = None, acodec_hint: str | None = None, work: Path | None = None, duration: float = 0.0, pct_start: float = 88.0, pct_end: float = 98.0) -> None:
+    mux_video_audio_mp4(media, None, converted, ffmpeg, vcodec_hint=vcodec_hint, acodec_hint=acodec_hint, work=work, duration=duration, pct_start=pct_start, pct_end=pct_end)
 
 
 def fast_download_stream(
@@ -683,9 +785,9 @@ def fast_download_stream(
     workers: int = 16,
     chunk_size: int = 2 * 1024 * 1024,
     on_progress=None,
+    cancel_event=None,
 ) -> bool:
     """Multi-connection HTTP Range downloader (~8-10x faster on YouTube single-stream DASH)."""
-    import threading
     from concurrent.futures import ThreadPoolExecutor
     import requests
     from requests.adapters import HTTPAdapter
@@ -705,7 +807,8 @@ def fast_download_stream(
         started = time.monotonic()
         last_update = 0.0
         lock = threading.Lock()
-        cancel_event = threading.Event()
+        if cancel_event is None:
+            cancel_event = threading.Event()
 
         def fetch_chunk(bounds: tuple[int, int]) -> None:
             nonlocal done_bytes, last_update
@@ -714,48 +817,51 @@ def fast_download_stream(
             for retry in range(3):
                 if cancel_event.is_set():
                     return
+                written = 0
                 try:
-                    resp = session.get(
+                    with session.get(
                         stream_url,
                         headers={**req_headers, 'Range': f'bytes={start}-{end}'},
                         stream=True,
                         timeout=(15, 45),
-                    )
-                    if resp.status_code not in (200, 206):
-                        resp.close()
-                        raise RuntimeError(f'HTTP {resp.status_code}')
-                    if resp.status_code == 200 and start > 0:
-                        resp.close()
-                        raise RuntimeError('Range unsupported')
-                    offset = start
-                    written = 0
-                    for piece in resp.iter_content(chunk_size=256 * 1024):
-                        if cancel_event.is_set():
-                            resp.close()
+                    ) as resp:
+                        if 400 <= resp.status_code < 500:
+                            cancel_event.set()
                             return
-                        if not piece:
-                            continue
-                        os.pwrite(fd, piece, offset)
-                        n = len(piece)
-                        offset += n
-                        written += n
-                        with lock:
-                            done_bytes += n
-                            now = time.monotonic()
-                            if now - last_update >= 0.18:
-                                last_update = now
-                                elapsed = max(now - started, 0.05)
-                                speed = done_bytes / (1024 * 1024) / elapsed
-                                if on_progress is not None:
-                                    on_progress(done_bytes, speed)
-                                else:
-                                    pct = 5 + min(1.0, done_bytes / total_size) * 89
-                                    set_progress(work, pct, label, f'{speed:.1f} MB/s')
-                    resp.close()
+                        if resp.status_code not in (200, 206):
+                            raise RuntimeError(f'HTTP {resp.status_code}')
+                        if resp.status_code == 200 and len(ranges) > 1:
+                            cancel_event.set()
+                            return
+                        offset = start
+                        for piece in resp.iter_content(chunk_size=256 * 1024):
+                            if cancel_event.is_set():
+                                return
+                            if not piece:
+                                continue
+                            os.pwrite(fd, piece, offset)
+                            n = len(piece)
+                            offset += n
+                            written += n
+                            with lock:
+                                done_bytes += n
+                                now = time.monotonic()
+                                if now - last_update >= 0.18:
+                                    last_update = now
+                                    elapsed = max(now - started, 0.05)
+                                    speed = done_bytes / (1024 * 1024) / elapsed
+                                    if on_progress is not None:
+                                        on_progress(done_bytes, speed)
+                                    else:
+                                        pct = 5 + min(1.0, done_bytes / total_size) * 89
+                                        set_progress(work, pct, label, f'{speed:.1f} MB/s')
                     if written == expected:
                         return
                     raise RuntimeError(f'Short range read: {written}/{expected}')
                 except Exception:
+                    if written:
+                        with lock:
+                            done_bytes = max(0, done_bytes - written)
                     if retry == 2:
                         cancel_event.set()
                         raise
@@ -765,7 +871,10 @@ def fast_download_stream(
             futures = [pool.submit(fetch_chunk, r) for r in ranges]
             for fut in futures:
                 fut.result()
-        return not cancel_event.is_set()
+        if cancel_event.is_set():
+            dest.unlink(missing_ok=True)
+            return False
+        return True
     except Exception:
         dest.unlink(missing_ok=True)
         return False
@@ -774,8 +883,10 @@ def fast_download_stream(
         session.close()
 
 
-def try_fast_mp4_download(info: dict, work: Path, ffmpeg_bin: Path) -> Path | None:
-    """Download direct HTTPS video (+ optional audio) streams in parallel with one unified 0-100% progress bar."""
+def try_fast_mp4_download(info: dict, work: Path, ffmpeg_bin: Path, *, has_cookies: bool = False) -> Path | None:
+    """Download direct HTTPS video + audio streams concurrently with one unified 0-100% progress bar."""
+    if has_cookies:
+        return None
     req_formats = info.get('requested_formats')
     if req_formats and len(req_formats) == 2:
         streams = list(req_formats)
@@ -790,6 +901,9 @@ def try_fast_mp4_download(info: dict, work: Path, ffmpeg_bin: Path) -> Path | No
         if not surl.startswith('https://') or s.get('protocol') not in ('http', 'https') or size <= 0:
             return None
 
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
     media_dir = work / 'media'
     media_dir.mkdir(parents=True, exist_ok=True)
     vfmt = streams[0]
@@ -803,19 +917,26 @@ def try_fast_mp4_download(info: dict, work: Path, ffmpeg_bin: Path) -> Path | No
     dl_start = 4.0
     dl_end = 38.0 if needs_convert else 94.0
 
-    def report_dl(bytes_done: int, speed_mbps: float) -> None:
-        ratio = min(1.0, max(0.0, bytes_done / combined_total))
-        pct = dl_start + ratio * (dl_end - dl_start)
-        set_progress(work, pct, 'Descarregant…', f'{speed_mbps:.1f} MB/s')
+    dl_lock = threading.Lock()
+    progress_state = {'v': 0, 'a': 0, 'v_spd': 0.0, 'a_spd': 0.0, 'last': 0.0}
+
+    def report_stream(slot: str, bytes_done: int, speed_mbps: float) -> None:
+        with dl_lock:
+            progress_state[slot] = bytes_done
+            progress_state[slot + '_spd'] = speed_mbps
+            now = time.monotonic()
+            if now - progress_state['last'] < 0.15:
+                return
+            progress_state['last'] = now
+            total_done = progress_state['v'] + progress_state['a']
+            total_spd = progress_state['v_spd'] + progress_state['a_spd']
+            ratio = min(1.0, max(0.0, total_done / combined_total))
+            pct = dl_start + ratio * (dl_end - dl_start)
+            set_progress(work, pct, 'Descarregant…', f'{total_spd:.1f} MB/s')
 
     vext = re.sub(r'[^a-z0-9]', '', (vfmt.get('ext') or 'mp4').lower()) or 'mp4'
     video_path = media_dir / f'fast_video.{vext}'
     v_workers = 16 if vsize >= 8 * 1024 * 1024 else 8 if vsize >= 2 * 1024 * 1024 else 1
-    if not fast_download_stream(
-        vfmt['url'], vfmt.get('http_headers'), video_path, vsize, work,
-        workers=v_workers, on_progress=lambda done, spd: report_dl(done, spd),
-    ):
-        return None
 
     audio_path = None
     if len(streams) == 2:
@@ -823,9 +944,29 @@ def try_fast_mp4_download(info: dict, work: Path, ffmpeg_bin: Path) -> Path | No
         aext = re.sub(r'[^a-z0-9]', '', (afmt.get('ext') or 'm4a').lower()) or 'm4a'
         audio_path = media_dir / f'fast_audio.{aext}'
         a_workers = 4 if asize >= 4 * 1024 * 1024 else 1
+        shared_cancel = threading.Event()
+
+        def run_slot(slot, url_s, hdrs_s, dest_s, size_s, workers_s):
+            ok = fast_download_stream(
+                url_s, hdrs_s, dest_s, size_s, work,
+                workers=workers_s, on_progress=lambda done, spd: report_stream(slot, done, spd),
+                cancel_event=shared_cancel,
+            )
+            with dl_lock:
+                progress_state[slot + '_spd'] = 0.0
+            if not ok:
+                shared_cancel.set()
+            return ok
+
+        with ThreadPoolExecutor(max_workers=2) as pair:
+            fv = pair.submit(run_slot, 'v', vfmt['url'], vfmt.get('http_headers'), video_path, vsize, v_workers)
+            fa = pair.submit(run_slot, 'a', afmt['url'], afmt.get('http_headers'), audio_path, asize, a_workers)
+            if not (fv.result() and fa.result()):
+                return None
+    else:
         if not fast_download_stream(
-            afmt['url'], afmt.get('http_headers'), audio_path, asize, work,
-            workers=a_workers, on_progress=lambda done, spd: report_dl(vsize + done, spd),
+            vfmt['url'], vfmt.get('http_headers'), video_path, vsize, work,
+            workers=v_workers, on_progress=lambda done, spd: report_stream('v', done, spd),
         ):
             return None
 
@@ -843,6 +984,34 @@ def try_fast_mp4_download(info: dict, work: Path, ffmpeg_bin: Path) -> Path | No
     return converted
 
 
+def try_fast_mp3_download(cached: dict, work: Path, ffmpeg_bin: Path) -> Path | None:
+    """Fast-path MP3 download from probe cache using parallel range download + live FFmpeg progress."""
+    afmt = cached.get('audio_format')
+    if not isinstance(afmt, dict):
+        return None
+    asize = int(afmt.get('filesize') or 0)
+    aurl = str(afmt.get('url') or '')
+    if asize <= 0 or not aurl.startswith('https://'):
+        return None
+    media_dir = work / 'media'
+    media_dir.mkdir(parents=True, exist_ok=True)
+    aext = re.sub(r'[^a-z0-9]', '', (afmt.get('ext') or 'm4a').lower()) or 'm4a'
+    audio_path = media_dir / f'fast_audio.{aext}'
+    workers = 8 if asize >= 4 * 1024 * 1024 else 4 if asize >= 1024 * 1024 else 1
+
+    def report_audio(done: int, spd: float) -> None:
+        pct = 5.0 + min(1.0, done / asize) * 60.0
+        set_progress(work, pct, 'Descarregant…', f'{spd:.1f} MB/s')
+
+    if not fast_download_stream(aurl, afmt.get('http_headers'), audio_path, asize, work, workers=workers, on_progress=report_audio):
+        return None
+    set_progress(work, 65, 'Convertint a MP3…')
+    converted = work / 'converted.mp3'
+    convert_media(audio_path, converted, ffmpeg_bin, work=work, duration=float(cached.get('duration') or 0))
+    set_progress(work, 100, 'A punt')
+    return converted
+
+
 def download(
     url: str,
     output: Path,
@@ -854,11 +1023,38 @@ def download(
     media_format: str = 'mp3',
     quality: str = 'best',
 ) -> Path:
-    from yt_dlp import YoutubeDL
     fmt = normalize_media_format(media_format)
     qual = normalize_quality(quality)
     set_progress(work, 4, 'Connectant…', indeterminate=True)
     host = (urllib.parse.urlsplit(url).hostname or '').lower()
+    ffmpeg_bin = ffmpeg or ROOT.parent / 'bin' / 'ffmpeg'
+    is_video = fmt == 'mp4'
+    ext = '.mp4' if is_video else '.mp3'
+
+    # Fast cache-hit path BEFORE importing yt_dlp (saves import overhead on warm probe cache).
+    if host != 'open.spotify.com' and spotify_track is None and not host.endswith(('x.com', 'twitter.com', 'instagram.com')):
+        if not is_video:
+            cached_mp3 = load_probe_cache(url, media_format='mp3')
+            if cached_mp3:
+                configure_windows_network()
+                fast_mp3 = try_fast_mp3_download(cached_mp3, work, ffmpeg_bin)
+                if fast_mp3 is not None:
+                    destination = publish(fast_mp3, output, clean_line(cached_mp3.get('title') or 'Àudio'), work, ext='.mp3')
+                    atomic_text(work / 'result.txt', 'OK\n' + str(destination))
+                    status(work, 'Àudio preparat. Ja el pots descarregar.')
+                    return destination
+        else:
+            cached_mp4 = load_probe_cache(url, qual, media_format='mp4')
+            if cached_mp4:
+                configure_windows_network()
+                fast_mp4 = try_fast_mp4_download(cached_mp4, work, ffmpeg_bin)
+                if fast_mp4 is not None:
+                    destination = publish(fast_mp4, output, clean_line(cached_mp4.get('title') or 'Vídeo'), work, ext='.mp4')
+                    atomic_text(work / 'result.txt', 'OK\n' + str(destination))
+                    status(work, 'Vídeo preparat. Ja el pots descarregar.')
+                    return destination
+
+    from yt_dlp import YoutubeDL
     if host == 'open.spotify.com':
         import SpotifyMatch
         search_options = options(work, url, qjs)
@@ -875,11 +1071,8 @@ def download(
             'youtube_duration': chosen.get('duration'),
             'channel': chosen.get('channel') or chosen.get('uploader'),
         }, ensure_ascii=False))
-        atomic_text(work / 'match.txt', clean_line('YouTube · ' + track.name)[:300])
+        atomic_text(work / 'match.txt', clean_line('YouTube - ' + track.name)[:300])
         return download(target, output, work, ffmpeg, qjs, spotify_track=track, media_format='mp3')
-    ffmpeg_bin = ffmpeg or ROOT.parent / 'bin' / 'ffmpeg'
-    is_video = fmt == 'mp4'
-    ext = '.mp4' if is_video else '.mp3'
     if host.endswith('instagram.com') and urllib.parse.urlsplit(url).path.startswith('/stories/'):
         instagram_session(work, url)
         import BrowserMedia
@@ -917,25 +1110,28 @@ def download(
             opts['http_chunk_size'] = 1024 * 1024
         opts['ffmpeg_location'] = str(ffmpeg_bin)
         fast_converted = None
-        if is_video and not host.endswith(('x.com', 'twitter.com')):
-            probe_info = load_probe_cache(url, qual) if attempt == 0 else None
+        pre_extracted = None
+        has_cookies = bool(opts.get('cookiefile'))
+        if is_video and not host.endswith(('x.com', 'twitter.com')) and not has_cookies:
+            with YoutubeDL({**opts, 'skip_download': True}) as ydl:
+                probe_info = ydl.extract_info(url, download=False)
+                if probe_info and 'entries' in probe_info:
+                    probe_info = next((e for e in probe_info['entries'] if e), None)
             if probe_info:
-                fast_converted = try_fast_mp4_download(probe_info, work, ffmpeg_bin)
-            if fast_converted is None:
-                with YoutubeDL({**opts, 'skip_download': True}) as ydl:
-                    probe_info = ydl.extract_info(url, download=False)
-                    if probe_info and 'entries' in probe_info:
-                        probe_info = next((e for e in probe_info['entries'] if e), None)
-                if probe_info:
-                    save_probe_cache(url, probe_info)
-                    fast_converted = try_fast_mp4_download(probe_info, work, ffmpeg_bin)
+                save_probe_cache(url, probe_info)
+                fast_converted = try_fast_mp4_download(probe_info, work, ffmpeg_bin, has_cookies=has_cookies)
+                if fast_converted is None and not probe_info.get('requested_downloads'):
+                    pre_extracted = probe_info
             if fast_converted is not None:
                 destination = publish(fast_converted, output, clean_line(probe_info.get('title') or 'Vídeo'), work, ext='.mp4')
                 atomic_text(work / 'result.txt', 'OK\n' + str(destination))
                 status(work, 'Vídeo preparat. Ja el pots descarregar.')
                 return destination
         with YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
+            if pre_extracted is not None:
+                info = ydl.process_ie_result(pre_extracted, download=True)
+            else:
+                info = ydl.extract_info(url, download=True)
             if info and 'entries' in info:
                 info = next((e for e in info['entries'] if e), None)
             if not info:
@@ -952,7 +1148,7 @@ def download(
             header = response_file.read(512).lstrip(b'\xef\xbb\xbf \t\r\n').lower()
         if not header or header.startswith((b'<html', b'<!doctype html')):
             raise ValueError('El servei o la xarxa ha retornat una pàgina de bloqueig en lloc del vídeo.')
-        set_progress(work, 88 if is_video else 80, 'Preparant el vídeo…' if is_video else 'Convertint a MP3…', indeterminate=not is_video)
+        set_progress(work, 88 if is_video else 82, 'Preparant el vídeo…' if is_video else 'Convertint a MP3…', indeterminate=not is_video and not (info.get('duration') or 0))
         converted = work / ('converted' + ext)
         try:
             validate_mp4(media)
@@ -964,13 +1160,14 @@ def download(
                     media, converted, ffmpeg_bin,
                     vcodec_hint=vcodec_hint, acodec_hint=acodec_hint,
                     work=work, duration=float(info.get('duration') or 0),
+                    pct_start=88.0, pct_end=98.0,
                 )
             else:
                 metadata = None if spotify_track is None else {
                     'title': spotify_track.title, 'artist': ', '.join(spotify_track.artists),
                     'comment': 'Àudio de YouTube. Referència Spotify: ' + spotify_track.url + ' | Font: ' + url,
                 }
-                convert_media(media, converted, ffmpeg_bin, metadata)
+                convert_media(media, converted, ffmpeg_bin, metadata, work=work, duration=float(info.get('duration') or 0), pct_start=82.0, pct_end=98.0)
         except MediaConversionError as error:
             recovered = False
             if error.kind != 'output' and host.endswith(('x.com', 'twitter.com')) and attempt == 0 and info.get('url', '').startswith('https://') and info.get('protocol') in ('http', 'https'):
@@ -1006,7 +1203,7 @@ def save_prepared(source: Path, target: Path, work: Path) -> Path:
     if not source.is_file():
         raise ValueError('El vídeo preparat ja no està disponible. Torna’l a preparar.' if is_video else 'L’àudio preparat ja no està disponible. Torna’l a convertir.')
     if source.resolve() == target.resolve():
-        raise ValueError('Tria una carpeta fora dels fitxers temporals de l’app.')
+        raise ValueError('Tria una carpeta fora dels arxius temporals de l’app.')
     status(work, 'Desant el vídeo…' if is_video else 'Desant l’àudio…')
     fd, name = tempfile.mkstemp(prefix='.audio-mp3-', suffix='.partial', dir=target.parent)
     os.close(fd)
@@ -1031,15 +1228,15 @@ def save_prepared(source: Path, target: Path, work: Path) -> Path:
 def friendly_error(detail: str) -> str:
     lower = detail.lower()
     if any(t in lower for t in ('connectionreset', '10054', 'connection aborted', 'connection reset')):
-        return 'La connexió s’ha tallat abans de rebre l’àudio.'
+        return 'La connexió s’ha tallat abans de rebre el contingut.'
     if '407' in lower:
         return 'La xarxa demana autenticació per connectar-se a Internet.'
     if '12175' in lower:
-        return 'Windows no ha pogut validar la connexió segura amb aquest servei.'
+        return 'No s’ha pogut validar la connexió segura amb aquest servei.'
     if any(t in lower for t in ('12029', '12152', '12030')):
-        return 'La connexió de Windows amb el servei s’ha interromput.'
+        return 'La connexió amb el servei s’ha interromput.'
     if '12002' in lower:
-        return 'La connexió de Windows amb el servei ha superat el temps d’espera.'
+        return 'La connexió amb el servei ha superat el temps d’espera.'
     if any(t in lower for t in ('login', 'log in', 'sign in', 'cookies', 'private', 'not a bot')):
         return 'Aquest contingut demana accés amb un compte i no es pot obtenir amb l’enllaç públic.'
     if any(t in lower for t in ('unavailable', 'not available', 'removed', '404', 'deleted')):
@@ -1049,7 +1246,7 @@ def friendly_error(detail: str) -> str:
     if 'bloqueig' in lower:
         return 'El servei o la xarxa bloqueja l’accés a aquest contingut.'
     if any(t in lower for t in ('permission', 'access is denied', 'denied', 'disk full')):
-        return 'No s’ha pogut desar el fitxer. Tria una altra carpeta.'
+        return 'No s’ha pogut desar l’arxiu. Tria una altra carpeta.'
     if len(detail) < 180 and 'ERROR:' not in detail:
         return detail
     return 'No s’ha pogut completar l’operació. Pots tornar-ho a provar.'

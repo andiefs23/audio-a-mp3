@@ -4,15 +4,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
-def parse_row_index(value, count=3):
+def parse_row_index(value, count=5):
     """WKScriptMessage numbers can arrive as NSNumber/double (0.0, 1.0, 2.0)."""
     if value is None or isinstance(value, (bool, str, bytes)):
         return None
@@ -27,20 +29,26 @@ def parse_row_index(value, count=3):
 def stop_process(process):
     if not process:
         return
-    # Each job starts in its own process group, containing only app-owned children.
+    # Send SIGTERM immediately without blocking the AppKit main thread; escalate to SIGKILL on a short daemon thread.
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError:
         return
-    try:
-        process.wait(timeout=.5)
-    except subprocess.TimeoutExpired:
-        pass
-    # A browser may outlive the Python worker. Stop the rest of the same group.
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+
+    def _reap(proc):
+        try:
+            proc.wait(timeout=.5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=.5)
+            except subprocess.TimeoutExpired:
+                pass
+
+    threading.Thread(target=_reap, args=(process,), daemon=True).start()
 
 
 def text(path, limit=32768):
@@ -49,6 +57,25 @@ def text(path, limit=32768):
             return ''
         return path.read_text(encoding='utf-8').strip()
     except (OSError, UnicodeError):
+        return ''
+
+
+def read_head(path, limit=16384):
+    try:
+        with path.open('rb') as f:
+            return f.read(limit).decode('utf-8', errors='replace')
+    except OSError:
+        return ''
+
+
+def read_tail(path, limit=4096):
+    try:
+        size = path.stat().st_size
+        with path.open('rb') as f:
+            if size > limit:
+                f.seek(size - limit)
+            return f.read(limit).decode('utf-8', errors='replace')
+    except OSError:
         return ''
 
 
@@ -287,13 +314,32 @@ class LocalFiles:
     output: str = ''
     log: object = None
     running: bool = False
+    current_duration: float = 0.0
+    current_ratio: float = 0.0
+    publish_thread: object = None
+    publish_result: list | None = None
+    publish_cancel: object = None
 
     @property
     def busy(self):
         return self.running
 
     def state(self):
-        return dict(items=self.items, busy=self.busy, message=self.message, error=bool(self.error), output=self.output)
+        total = len(self.items)
+        progress = None
+        if self.busy and total > 0:
+            done_count = sum(item['status'] in ('Completat', 'Error') for item in self.items)
+            overall = (done_count + self.current_ratio) / total
+            indet = self.current_duration <= 0 and done_count == 0
+            pct = max(2, min(99, int(round(overall * 100))))
+            current_name = self.items[self.index]['name'] if self.index < total else ''
+            progress = dict(
+                percent=pct,
+                stage=f'Convertint {min(self.index + 1, total)} de {total}',
+                detail=current_name,
+                indeterminate=indet,
+            )
+        return dict(items=self.items, busy=self.busy, message=self.message, error=bool(self.error), output=self.output, progress=progress)
 
     def add(self, paths):
         if self.busy:
@@ -305,7 +351,11 @@ class LocalFiles:
                 self.items.append(dict(path=str(path), name=path.name, status='Preparat'))
                 seen.add(str(path))
         if self.items:
-            self.message = f'{len(self.items)} arxius preparats. Els MP3 es desen al costat dels originals.'
+            n = len(self.items)
+            if n == 1:
+                self.message = '1 arxiu preparat. L’MP3 es desa al costat de l’original.'
+            else:
+                self.message = f'{n} arxius preparats. Els MP3 es desen al costat dels originals.'
 
     def clear(self):
         if not self.busy:
@@ -328,11 +378,22 @@ class LocalFiles:
             item = self.items[self.index]
             item['status'] = 'Convertint…'
             self.message = f'Convertint {self.index + 1} de {len(self.items)}: {item["name"]}'
+            self.current_duration = 0.0
+            self.current_ratio = 0.0
             target = self.work / 'converted.mp3'
+            prog_file = self.work / 'ffmpeg-progress.txt'
             target.unlink(missing_ok=True)
+            prog_file.unlink(missing_ok=True)
             self.log = (self.work / 'ffmpeg.log').open('wb')
             try:
-                self.process = subprocess.Popen([str(self.ffmpeg), '-hide_banner', '-loglevel', 'error', '-nostdin', '-n', '-i', item['path'], '-map', '0:a:0', '-vn', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '320k', str(target)], stdout=subprocess.DEVNULL, stderr=self.log, start_new_session=True)
+                # Non-blocking: parse Duration from ffmpeg's own stderr info log in tick() instead of blocking main thread.
+                cmd = [
+                    str(self.ffmpeg), '-hide_banner', '-loglevel', 'info', '-nostdin', '-n',
+                    '-i', item['path'], '-map', '0:a:0', '-vn', '-ac', '2',
+                    '-c:a', 'libmp3lame', '-b:a', '320k',
+                    '-progress', str(prog_file), '-nostats', str(target),
+                ]
+                self.process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=self.log, start_new_session=True)
                 return
             except OSError as error:
                 self.log.close()
@@ -341,36 +402,102 @@ class LocalFiles:
                 self.error = f'{item["name"]}: {error}'
                 self.index += 1
         self.running = False
+        self.current_duration = 0.0
+        self.current_ratio = 0.0
         done = sum(item['status'] == 'Completat' for item in self.items)
         errors = sum(item['status'] == 'Error' for item in self.items)
-        self.message = f'Operació completada: {done} convertits · {errors} errors.'
+        done_txt = '1 convertit' if done == 1 else f'{done} convertits'
+        if errors:
+            err_txt = '1 error' if errors == 1 else f'{errors} errors'
+            self.message = f'Operació completada: {done_txt}, {err_txt}.'
+        else:
+            self.message = f'Operació completada: {done_txt}.'
         shutil.rmtree(self.work, ignore_errors=True)
         self.work = None
 
     def tick(self):
-        if not self.process or self.process.poll() is None:
+        if not self.running:
+            return False
+        if self.publish_thread is not None:
+            if self.publish_thread.is_alive():
+                return False
+            self.publish_thread = None
+            box = self.publish_result or []
+            self.publish_result = None
+            self.publish_cancel = None
+            item = self.items[self.index]
+            ok, val = box[0] if box else (False, 'No s’ha pogut desar l’arxiu.')
+            if ok:
+                self.output = str(val)
+                item['status'] = 'Completat'
+            else:
+                item['status'] = 'Error'
+                self.error = f'{item["name"]}: {val}'
+            self.index += 1
+            self.next()
+            return not self.running
+        if not self.process:
+            return False
+        if self.process.poll() is None:
+            if self.work:
+                if self.current_duration <= 0:
+                    log_raw = read_head(self.work / 'ffmpeg.log', 16384)
+                    m = re.search(r'Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)', log_raw)
+                    if m:
+                        self.current_duration = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+                if self.current_duration > 0:
+                    raw = read_tail(self.work / 'ffmpeg-progress.txt', 4096)
+                    if raw:
+                        matches = re.findall(r'out_time_us=(\d+)', raw)
+                        if matches:
+                            us = int(matches[-1])
+                            self.current_ratio = min(0.99, max(0.0, (us / 1_000_000.0) / self.current_duration))
             return False
         code = self.process.returncode
         self.process = None
         self.log.close()
         self.log = None
         item = self.items[self.index]
-        try:
-            if code:
-                raise ValueError(text(self.work / 'ffmpeg.log') or 'Aquest arxiu no conté una pista d’àudio compatible.')
-            self.output = str(publish_local(self.work / 'converted.mp3', Path(item['path'])))
-            item['status'] = 'Completat'
-        except (OSError, ValueError) as error:
+        if code:
             item['status'] = 'Error'
-            self.error = f'{item["name"]}: {error}'
-        self.index += 1
-        self.next()
-        return not self.running
+            self.error = f'{item["name"]}: {read_tail(self.work / "ffmpeg.log", 4096).strip() or "Aquest arxiu no conté una pista d’àudio compatible."}'
+            self.index += 1
+            self.next()
+            return not self.running
+        # Publish on a background thread with per-job cancel_event & result_box so cancel() never races.
+        work_dir = self.work
+        converted = work_dir / 'converted.mp3'
+        original = Path(item['path'])
+        cancel_ev = threading.Event()
+        result_box = []
+        self.publish_cancel = cancel_ev
+        self.publish_result = result_box
+
+        def _do_publish():
+            try:
+                published = publish_local(converted, original, cancel_event=cancel_ev)
+                if published is not None:
+                    result_box.append((True, published))
+            except (OSError, ValueError) as err:
+                result_box.append((False, str(err)))
+            finally:
+                if cancel_ev.is_set():
+                    shutil.rmtree(work_dir, ignore_errors=True)
+
+        self.publish_thread = threading.Thread(target=_do_publish, daemon=True)
+        self.publish_thread.start()
+        return False
 
     def cancel(self):
         stop_process(self.process)
         self.process = None
         self.running = False
+        if self.publish_cancel is not None:
+            self.publish_cancel.set()
+        pub_alive = self.publish_thread is not None and self.publish_thread.is_alive()
+        self.publish_thread = None
+        self.publish_result = None
+        self.publish_cancel = None
         if self.log:
             self.log.close()
             self.log = None
@@ -378,18 +505,28 @@ class LocalFiles:
             if item['status'] == 'Convertint…':
                 item['status'] = 'Aturat'
         if self.work:
-            shutil.rmtree(self.work, ignore_errors=True)
+            if not pub_alive:
+                shutil.rmtree(self.work, ignore_errors=True)
             self.work = None
         self.message = 'Operació aturada.'
 
 
-def publish_local(converted, original):
+def publish_local(converted, original, cancel_event=None):
+    if cancel_event is not None and cancel_event.is_set():
+        return None
     stem = original.stem.encode('utf-8')[:210].decode('utf-8', errors='ignore')
     fd, raw = tempfile.mkstemp(prefix='.audio-mp3-', suffix='.partial', dir=original.parent)
     os.close(fd)
     partial = Path(raw)
     try:
-        shutil.copyfile(converted, partial)
+        cloned = False
+        if sys.platform == 'darwin':
+            partial.unlink(missing_ok=True)
+            cloned = subprocess.run(['/bin/cp', '-c', str(converted), str(partial)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        if not cloned:
+            shutil.copyfile(converted, partial)
+        if cancel_event is not None and cancel_event.is_set():
+            return None
         for number in range(1, 10001):
             target = original.parent / (stem + (f' ({number})' if number > 1 else '') + '.mp3')
             try:
