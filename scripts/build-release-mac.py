@@ -20,7 +20,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'macos'
 RELEASE_DIR = ROOT / 'build/release'
-APP_NAME = 'Àudio a MP3.app'
+APP_NAME = 'El Baixador.app'
 
 # Directories inside macos/runtime that are only needed at build time or unused by the app
 RUNTIME_PRUNE_PATHS = [
@@ -161,19 +161,19 @@ def build_app(identity: str) -> tuple[Path, str]:
 
 
 def build_dmg(app_path: Path, version: str) -> Path:
-    dmg_path = RELEASE_DIR / f'Audio-a-MP3-{version}-arm64.dmg'
+    dmg_path = RELEASE_DIR / f'El-Baixador-{version}-arm64.dmg'
     if dmg_path.exists():
         dmg_path.unlink()
 
     print(f'[dmg] Creating {dmg_path.name}...')
-    with tempfile.TemporaryDirectory(prefix='audiomp3-dmg-') as stage:
+    with tempfile.TemporaryDirectory(prefix='elbaixador-dmg-') as stage:
         stage_dir = Path(stage)
         shutil.copytree(app_path, stage_dir / app_path.name, symlinks=True)
         (stage_dir / 'Applications').symlink_to('/Applications')
 
         subprocess.run([
             'hdiutil', 'create',
-            '-volname', f'Àudio a MP3 {version}',
+            '-volname', f'El Baixador {version}',
             '-srcfolder', str(stage_dir),
             '-ov',
             '-format', 'UDZO',

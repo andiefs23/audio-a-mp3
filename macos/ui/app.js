@@ -134,6 +134,7 @@ function renderLink() {
   const url = $('link-url').value.trim();
 
   $('link-url').disabled = busy;
+  $('link-clear').hidden = !url || busy;
   $('platform-badge').hidden = !platform;
   if (platform) {
     $('platform-logo').src = platform.logo;
@@ -149,12 +150,11 @@ function renderLink() {
   $('fmt-mp4').classList.toggle('selected', isVideo);
   $('fmt-mp4').setAttribute('aria-checked', String(isVideo));
   $('fmt-mp4').tabIndex = isVideo ? 0 : -1;
-  $('fmt-mp4').disabled = busy || !videoAllowed;
+  $('fmt-mp4').disabled = busy;
   $('quality-wrap').hidden = !isVideo;
   syncQualityOptions(url);
   $('link-quality').disabled = busy;
 
-  $('spotify-note').hidden = activeIndex !== 3;
   $('link-convert').textContent = busy ? 'Atura' : (isVideo ? 'Prepara MP4' : 'Converteix a MP3');
   $('link-convert').classList.toggle('stop', busy);
   $('link-convert').disabled = !native || activeIndex < 0;
@@ -191,6 +191,17 @@ $('link-url').oninput = () => {
   renderLink();
   scheduleProbe();
 };
+function clearLinkInput() {
+  clearTimeout(probeTimer);
+  $('link-url').value = '';
+  activeIndex = -1;
+  userPickedQuality = false;
+  selectedQuality = '1080';
+  invalidatePrepared();
+  renderLink();
+  $('link-url').focus();
+}
+$('link-clear').onclick = clearLinkInput;
 $('fmt-mp3').onclick = () => {
   if (selectedFormat === 'mp3') return;
   selectedFormat = 'mp3';
@@ -198,6 +209,13 @@ $('fmt-mp3').onclick = () => {
   renderLink();
 };
 $('fmt-mp4').onclick = () => {
+  const platform = LinkPlatforms.platforms[activeIndex];
+  if (platform && platform.video === false) {
+    // Switching from an audio-only link (Spotify) to Vídeo clears the link so the user can paste a video right away.
+    selectedFormat = 'mp4';
+    clearLinkInput();
+    return;
+  }
   if (selectedFormat === 'mp4') return;
   selectedFormat = 'mp4';
   invalidatePrepared();

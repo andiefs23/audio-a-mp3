@@ -5,9 +5,9 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>ca</string>
 	<key>CFBundleDisplayName</key>
-	<string>Àudio a MP3</string>
+	<string>El Baixador</string>
 	<key>CFBundleName</key>
-	<string>Àudio a MP3</string>
+	<string>El Baixador</string>
 	<key>CFBundleExecutable</key>
 	<string>AudioMp3</string>
 	<key>CFBundleIdentifier</key>

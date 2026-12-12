@@ -43,7 +43,7 @@ static int failed(const char *reason) {
  posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
  posix_spawn_file_actions_adddup2(&actions,pipefd[1],STDOUT_FILENO);
  posix_spawn_file_actions_addclose(&actions,pipefd[0]);
- char *args[]={"/usr/bin/osascript","-e","button returned of (display alert \"Àudio a MP3\" message \"No s’ha pogut completar l’obertura de l’app. El registre conté el motiu.\" buttons {\"Tanca\", \"Mostra el registre\"} default button \"Mostra el registre\" as warning)",NULL};
+ char *args[]={"/usr/bin/osascript","-e","button returned of (display alert \"El Baixador\" message \"No s’ha pogut completar l’obertura de l’app. El registre conté el motiu.\" buttons {\"Tanca\", \"Mostra el registre\"} default button \"Mostra el registre\" as warning)",NULL};
  pid_t pid;int rc=posix_spawn(&pid,args[0],&actions,NULL,args,environ);
  posix_spawn_file_actions_destroy(&actions);close(pipefd[1]);
  char answer[128]={0};if(rc==0){read(pipefd[0],answer,sizeof(answer)-1);waitpid(pid,NULL,0);}close(pipefd[0]);

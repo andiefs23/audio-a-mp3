@@ -16,7 +16,7 @@ if not resources.is_symlink():
     resources.symlink_to(source, target_is_directory=True)
 info = plistlib.loads((source / 'Info.plist').read_bytes())
 info['CFBundleIdentifier'] = 'cat.audiomp3.development'
-info['CFBundleDisplayName'] = 'Àudio a MP3 · Desenvolupament'
+info['CFBundleDisplayName'] = 'El Baixador (Desenvolupament)'
 (contents / 'Info.plist').write_bytes(plistlib.dumps(info))
 subprocess.run(['clang', '-arch', 'arm64', '-mmacosx-version-min=13.0',
                 '-I' + str(source / 'runtime/include/python3.13'), str(source / 'Launcher.c'),

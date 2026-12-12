@@ -103,15 +103,15 @@ class Controller(NSObject):
         self.pending_prepare = None
         self.app = A.NSApplication.sharedApplication()
         self.app.setActivationPolicy_(A.NSApplicationActivationPolicyRegular)
-        NSProcessInfo.processInfo().setProcessName_('Àudio a MP3')
+        NSProcessInfo.processInfo().setProcessName_('El Baixador')
         self.app.setApplicationIconImage_(A.NSImage.alloc().initWithContentsOfFile_(str(ROOT / 'ui/assets/app.png')))
         menu = A.NSMenu.alloc().init()
         app_item = A.NSMenuItem.alloc().init()
         menu.addItem_(app_item)
-        app_menu = A.NSMenu.alloc().initWithTitle_('Àudio a MP3')
-        app_menu.addItemWithTitle_action_keyEquivalent_('Quant a Àudio a MP3', 'showAbout:', '')
+        app_menu = A.NSMenu.alloc().initWithTitle_('El Baixador')
+        app_menu.addItemWithTitle_action_keyEquivalent_('Quant a El Baixador', 'showAbout:', '')
         app_menu.addItem_(A.NSMenuItem.separatorItem())
-        app_menu.addItemWithTitle_action_keyEquivalent_('Surt d’Àudio a MP3', 'terminate:', 'q')
+        app_menu.addItemWithTitle_action_keyEquivalent_('Surt d’El Baixador', 'terminate:', 'q')
         app_item.setSubmenu_(app_menu)
         edit_item = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_('Edita', None, '')
         edit_menu = A.NSMenu.alloc().initWithTitle_('Edita')
@@ -121,9 +121,9 @@ class Controller(NSObject):
         menu.addItem_(edit_item)
         self.app.setMainMenu_(menu)
         style = A.NSWindowStyleMaskTitled | A.NSWindowStyleMaskClosable | A.NSWindowStyleMaskMiniaturizable | A.NSWindowStyleMaskResizable
-        self.window = A.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(NSMakeRect(0, 0, 760, 740), style, A.NSBackingStoreBuffered, False)
-        self.window.setTitle_('Àudio a MP3')
-        self.window.setMinSize_((700, 690))
+        self.window = A.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(NSMakeRect(0, 0, 760, 680), style, A.NSBackingStoreBuffered, False)
+        self.window.setTitle_('El Baixador')
+        self.window.setMinSize_((700, 640))
         self.window.setReleasedWhenClosed_(False)
         configuration = W.WKWebViewConfiguration.alloc().init()
         self.bridge = Bridge.alloc().init()
@@ -166,7 +166,7 @@ class Controller(NSObject):
         return box.runModal()
 
     def showAbout_(self, sender):
-        self.alert('Àudio a MP3 (Apple Silicon)', 'Versió 4.5-mac. Àudios a MP3 i vídeos a MP4 (YouTube, X, Instagram, TikTok i Spotify).')
+        self.alert('El Baixador (Apple Silicon)', 'Versió 4.5-mac. Àudios a MP3 i vídeos a MP4 (YouTube, X, Instagram, TikTok i Spotify).')
 
     @objc.python_method
     def js(self, script):
