@@ -174,7 +174,7 @@ class Controller(NSObject):
 
     @objc.python_method
     def _read_bundle_meta(self):
-        version, repo = '4.5', 'andiefs23/audio-a-mp3'
+        version, repo = '4.6', 'andiefs23/audio-a-mp3'
         for plist_path in (ROOT.parent / 'Info.plist', ROOT / 'Info.plist'):
             if plist_path.is_file():
                 try:
@@ -281,7 +281,7 @@ class Controller(NSObject):
     def handle(self, payload):
         action = payload.get('action')
         if action == 'ready':
-            print('AudioMp3 4.5: UI_READY', flush=True)
+            print('AudioMp3 4.6: UI_READY', flush=True)
             self.ready = True
             self.last_state = ''
             self.files.add(self.pending_paths)
@@ -507,7 +507,7 @@ def main():
     global CONTROLLER
     if sys.platform != 'darwin' or platform.machine() != 'arm64':
         raise RuntimeError('Aquesta edició necessita un Mac amb Apple Silicon.')
-    print('AudioMp3 4.5: STARTING', flush=True)
+    print('AudioMp3 4.6: STARTING', flush=True)
     app = A.NSApplication.sharedApplication()
     CONTROLLER = Controller.alloc().init()
     app.setDelegate_(CONTROLLER)

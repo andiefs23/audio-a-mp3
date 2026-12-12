@@ -4,7 +4,7 @@ const send = (action, extra = {}) => {
   if (native) window.webkit.messageHandlers.app.postMessage(JSON.stringify({action, ...extra}));
 };
 const $ = id => document.getElementById(id);
-let current = 'files', activeIndex = -1, linkState = null, selectedFormat = 'mp3', selectedQuality = '1080', userPickedQuality = false, probeTimer = null, lastOptionsKey = '';
+let current = 'links', activeIndex = -1, linkState = null, selectedFormat = 'mp3', selectedQuality = '1080', userPickedQuality = false, probeTimer = null, lastOptionsKey = '';
 const DEFAULT_QUALITIES = [
   {value: 'best', label: 'Màxima'},
   {value: '2160', label: '4K'},
@@ -141,7 +141,7 @@ function renderLink() {
     $('platform-name').textContent = platform.name;
   }
   $('link-hint').hidden = Boolean(platform);
-  $('link-hint').textContent = url ? 'Enganxa un enllaç HTTPS de les plataformes compatibles.' : 'Reconeixerem la plataforma automàticament.';
+  $('link-hint').textContent = url ? 'Enganxa un enllaç HTTPS de les plataformes compatibles.' : 'YouTube, Instagram, X, TikTok i Spotify.';
 
   $('fmt-mp3').classList.toggle('selected', !isVideo);
   $('fmt-mp3').setAttribute('aria-checked', String(!isVideo));
@@ -151,6 +151,7 @@ function renderLink() {
   $('fmt-mp4').setAttribute('aria-checked', String(isVideo));
   $('fmt-mp4').tabIndex = isVideo ? 0 : -1;
   $('fmt-mp4').disabled = busy;
+  document.querySelector('.link-intro h2').textContent = isVideo ? 'Què vols veure?' : 'Què vols escoltar?';
   $('quality-wrap').hidden = !isVideo;
   syncQualityOptions(url);
   $('link-quality').disabled = busy;
@@ -285,7 +286,7 @@ window.render = state => {
   renderLink();
 };
 window.nativeDrop = () => tab('files');
-window.dragHighlight = on => $('drop').classList.toggle('dragging', on);
+window.dragHighlight = on => document.body.classList.toggle('dragging', on);
 for (const event of ['dragover', 'drop']) document.addEventListener(event, e => e.preventDefault());
 $('preview-note').hidden = native;
 renderLink();
