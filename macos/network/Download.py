@@ -804,7 +804,11 @@ def fast_download_stream(
     session.mount('http://', adapter)
 
     ranges = [(start, min(start + chunk_size - 1, total_size - 1)) for start in range(0, total_size, chunk_size)]
-    fd = os.open(str(dest), os.O_CREAT | os.O_TRUNC | os.O_RDWR, 0o600)
+    open_flags = os.O_CREAT | os.O_TRUNC | os.O_RDWR | getattr(os, 'O_BINARY', 0)
+    fd = os.open(str(dest), open_flags, 0o600)
+    has_pwrite = hasattr(os, 'pwrite')
+    write_lock = threading.Lock()
+    failed = False
     try:
         os.ftruncate(fd, total_size)
         done_bytes = 0
@@ -843,7 +847,12 @@ def fast_download_stream(
                                 return
                             if not piece:
                                 continue
-                            os.pwrite(fd, piece, offset)
+                            if has_pwrite:
+                                os.pwrite(fd, piece, offset)
+                            else:
+                                with write_lock:
+                                    os.lseek(fd, offset, os.SEEK_SET)
+                                    os.write(fd, piece)
                             n = len(piece)
                             offset += n
                             written += n
@@ -876,15 +885,17 @@ def fast_download_stream(
             for fut in futures:
                 fut.result()
         if cancel_event.is_set():
-            dest.unlink(missing_ok=True)
+            failed = True
             return False
         return True
     except Exception:
-        dest.unlink(missing_ok=True)
+        failed = True
         return False
     finally:
         os.close(fd)
         session.close()
+        if failed:
+            dest.unlink(missing_ok=True)
 
 
 def try_fast_mp4_download(info: dict, work: Path, ffmpeg_bin: Path, *, has_cookies: bool = False) -> Path | None:
