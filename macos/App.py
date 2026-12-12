@@ -21,6 +21,7 @@ import objc
 from Foundation import NSObject, NSURL, NSTimer, NSMakeRect, NSProcessInfo
 import AppKit as A
 import WebKit as W
+from app_settings import Settings
 from core import Row, LocalFiles, QualityProbe, parse_row_index
 from platforms import platform_index
 from session_state import connected as session_connected
@@ -107,6 +108,15 @@ class Controller(NSObject):
         self.pending_update_dialog = None
         self.auto_update_started = False
         self.app_version, self.github_repo = self._read_bundle_meta()
+        self.settings = Settings(
+            self.app_version,
+            lambda url: A.NSWorkspace.sharedWorkspace().openURL_(NSURL.URLWithString_(url)),
+            lambda version: self.alert(
+                f'Descarrega El Baixador {version}?',
+                'S’obrirà la descàrrega oficial de GitHub. Tu decideixes si instal·les el fitxer.',
+                ('Cancel·la', 'Descarrega'),
+            ) == A.NSAlertSecondButtonReturn,
+        )
         self.app = A.NSApplication.sharedApplication()
         self.app.setActivationPolicy_(A.NSApplicationActivationPolicyRegular)
         NSProcessInfo.processInfo().setProcessName_('El Baixador')
@@ -117,6 +127,7 @@ class Controller(NSObject):
         app_menu = A.NSMenu.alloc().initWithTitle_('El Baixador')
         app_menu.addItemWithTitle_action_keyEquivalent_('Quant a El Baixador', 'showAbout:', '')
         app_menu.addItemWithTitle_action_keyEquivalent_('Comprova actualitzacions…', 'checkUpdates:', '')
+        app_menu.addItemWithTitle_action_keyEquivalent_('Mostra la finestra', 'showMainWindow:', '0')
         app_menu.addItem_(A.NSMenuItem.separatorItem())
         app_menu.addItemWithTitle_action_keyEquivalent_('Surt d’El Baixador', 'terminate:', 'q')
         app_item.setSubmenu_(app_menu)
@@ -150,8 +161,7 @@ class Controller(NSObject):
         self.window.setContentView_(self.web)
         self.web.loadFileURL_allowingReadAccessToURL_(NSURL.fileURLWithPath_(str(ROOT / 'ui/index.html')), NSURL.fileURLWithPath_(str(ROOT / 'ui')))
         self.window.center()
-        self.window.makeKeyAndOrderFront_(None)
-        self.app.activateIgnoringOtherApps_(True)
+        self.window_check_at = None
         self.timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(.15, self, 'tick:', None, True)
 
     @objc.python_method
@@ -174,7 +184,7 @@ class Controller(NSObject):
 
     @objc.python_method
     def _read_bundle_meta(self):
-        version, repo = '4.6', 'andiefs23/audio-a-mp3'
+        version, repo = '', 'andiefs23/audio-a-mp3'
         for plist_path in (ROOT.parent / 'Info.plist', ROOT / 'Info.plist'):
             if plist_path.is_file():
                 try:
@@ -242,6 +252,9 @@ class Controller(NSObject):
             return
         if silent:
             return
+        if app_err:
+            self.alert('No s’ha pogut comprovar la versió de l’app.', 'Torna-ho a provar més tard.')
+            return
         if eng_res and eng_res.get('updated'):
             self.alert(
                 'Motor de descàrregues actualitzat',
@@ -279,9 +292,13 @@ class Controller(NSObject):
 
     @objc.python_method
     def handle(self, payload):
+        if self.settings.handle(payload):
+            return
         action = payload.get('action')
         if action == 'ready':
-            print('AudioMp3 4.6: UI_READY', flush=True)
+            print('AudioMp3 4.7: UI_READY', flush=True)
+            self._window_status('READY')
+            self.window_check_at = time.monotonic() + 2
             self.ready = True
             self.last_state = ''
             self.files.add(self.pending_paths)
@@ -418,6 +435,11 @@ class Controller(NSObject):
 
     @objc.python_method
     def poll_jobs(self):
+        if self.window_check_at is not None and time.monotonic() >= self.window_check_at:
+            self.window_check_at = None
+            self._window_status('TICK')
+        if self.ready:
+            self.settings.flush(self.js)
         if not self.ready and not self.startup_prompted and time.monotonic() - self.opened_at > 15:
             self.startup_prompted = True
             choice = self.alert('No s’ha pogut carregar la finestra.', 'Pots tornar-ho a provar o obrir el registre per veure què ha passat.', ('Torna-ho a provar', 'Mostra el registre'))
@@ -474,6 +496,44 @@ class Controller(NSObject):
                 self.start_prepare(row.number, event[1], row.media_format, row.quality)
         self.render()
 
+    @objc.python_method
+    def _window_status(self, event):
+        w = self.window
+        print(f"AudioMp3 WINDOW {time.strftime('%H:%M:%S')} {event} "
+              f"visible={int(w.isVisible())} mini={int(w.isMiniaturized())} "
+              f"hidden={int(self.app.isHidden())} active={int(self.app.isActive())} "
+              f"key={int(w.isKeyWindow())} space={int(w.isOnActiveSpace())}", flush=True)
+
+    @objc.python_method
+    def _show_window(self, event, recenter=False):
+        if self.app.modalWindow() is not None:
+            self.app.modalWindow().makeKeyAndOrderFront_(None)
+            return
+        w = self.window
+        if self.app.isHidden():
+            self.app.unhide_(None)
+        if w.isMiniaturized():
+            w.deminiaturize_(None)
+        if recenter or w.screen() is None:
+            w.center()
+        w.makeKeyAndOrderFront_(None)
+        if hasattr(self.app, 'activate'):
+            self.app.activate()
+        else:
+            self.app.activateIgnoringOtherApps_(True)
+        self._window_status(event)
+        self.window_check_at = time.monotonic() + 2
+
+    def applicationDidFinishLaunching_(self, notification):
+        self._show_window('LAUNCH')
+
+    def applicationShouldHandleReopen_hasVisibleWindows_(self, app, visible):
+        self._show_window('DOCK')
+        return False
+
+    def showMainWindow_(self, sender):
+        self._show_window('MENU', recenter=True)
+
     def applicationShouldTerminateAfterLastWindowClosed_(self, application):
         return True
 
@@ -507,7 +567,7 @@ def main():
     global CONTROLLER
     if sys.platform != 'darwin' or platform.machine() != 'arm64':
         raise RuntimeError('Aquesta edició necessita un Mac amb Apple Silicon.')
-    print('AudioMp3 4.6: STARTING', flush=True)
+    print('AudioMp3 4.7: STARTING', flush=True)
     app = A.NSApplication.sharedApplication()
     CONTROLLER = Controller.alloc().init()
     app.setDelegate_(CONTROLLER)

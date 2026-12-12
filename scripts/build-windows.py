@@ -115,6 +115,7 @@ def syntax_check() -> None:
     print('[check] Syntax-checking Python sources...')
     files = [
         WIN_DIR / 'app_win.py',
+        MACOS_DIR / 'app_settings.py',
         MACOS_DIR / 'core.py',
         MACOS_DIR / 'worker.py',
         MACOS_DIR / 'platforms.py',
@@ -149,6 +150,7 @@ def run_pyinstaller(ffmpeg: Path, qjs: Path) -> Path:
         '--specpath', str(BUILD_DIR),
         '--paths', str(MACOS_DIR),
         '--paths', str(MACOS_DIR / 'network'),
+        '--add-data', f'{MACOS_DIR / "Info.plist"}{sep}.',
         '--add-data', f'{MACOS_DIR / "ui"}{sep}ui',
         '--add-data', f'{MACOS_DIR / "network"}{sep}network',
         '--add-data', f'{MACOS_DIR / "licenses"}{sep}licenses',
@@ -161,6 +163,7 @@ def run_pyinstaller(ffmpeg: Path, qjs: Path) -> Path:
         '--collect-all', 'certifi',
         '--hidden-import', 'core',
         '--hidden-import', 'platforms',
+        '--hidden-import', 'app_settings',
         '--hidden-import', 'updater',
         '--hidden-import', 'session_state',
         '--hidden-import', 'bootstrap',

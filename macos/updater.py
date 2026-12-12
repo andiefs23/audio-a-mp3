@@ -219,25 +219,33 @@ def update_engine(engine_dir: Path | None = None) -> dict:
         raise
 
 
+OFFICIAL_REPO = 'andiefs23/audio-a-mp3'
+
+
 def check_app_update(current_version: str, repo: str) -> dict:
-    """Check GitHub Releases for a newer macOS release of El Baixador."""
-    repo = (repo or '').strip()
-    if not repo or '/' not in repo:
-        return {'available': False, 'version': current_version, 'url': '', 'notes': ''}
+    """Only offer the matching stable installer from the project's release."""
+    if repo != OFFICIAL_REPO or not re.fullmatch(r'[0-9]+(?:[.][0-9]+){1,3}', current_version):
+        raise ValueError('Invalid project or installed version')
     data = _fetch_json(f'https://api.github.com/repos/{repo}/releases/latest', timeout=12)
-    latest = str(data.get('tag_name') or data.get('name') or '').strip().lstrip('vV')
-    if not latest or parse_version(latest) <= parse_version(current_version):
-        return {'available': False, 'version': latest or current_version, 'url': '', 'notes': ''}
-    url = str(data.get('html_url') or f'https://github.com/{repo}/releases/latest')
-    preferred_ext = '.exe' if sys.platform == 'win32' else '.dmg'
-    for asset in data.get('assets') or ():
-        name = str(asset.get('name') or '').lower()
-        dl = str(asset.get('browser_download_url') or '')
-        if name.endswith(preferred_ext) and dl.startswith('https://'):
-            url = dl
-            break
-    notes = str(data.get('body') or '').strip()[:400]
-    return {'available': True, 'version': latest, 'url': url, 'notes': notes}
+    tag = data.get('tag_name', '')
+    if (data.get('draft') or data.get('prerelease') or
+            not re.fullmatch(r'v[0-9]+(?:[.][0-9]+){1,3}', tag)):
+        raise ValueError('Invalid stable release')
+    latest = tag[1:]
+    def normalized(version):
+        return (parse_version(version) + (0, 0, 0))[:4]
+
+    available = normalized(latest) > normalized(current_version)
+    url = ''
+    if available:
+        suffix = 'x64-Setup.exe' if sys.platform == 'win32' else 'arm64.dmg'
+        name = f'El-Baixador-{latest}-{suffix}'
+        url = f'https://github.com/{repo}/releases/download/{tag}/{name}'
+        if not any(a.get('state') == 'uploaded' and a.get('size', 0) > 0
+                   and a.get('name') == name and a.get('browser_download_url') == url
+                   for a in data.get('assets', [])):
+            raise ValueError('No matching official installer')
+    return dict(available=available, version=latest, url=url, notes=str(data.get('body') or '')[:400])
 
 
 def _load_state(state_path: Path | None = None) -> dict:

@@ -7,6 +7,8 @@ on:
     paths:
       - 'windows/**'
       - 'macos/ui/**'
+      - 'macos/Info.plist'
+      - 'macos/app_settings.py'
       - 'macos/core.py'
       - 'macos/worker.py'
       - 'macos/platforms.py'
@@ -46,11 +48,13 @@ jobs:
         run: |
           python -c "import os, shutil; from pathlib import Path; Path('macos/bin').mkdir(parents=True, exist_ok=True); shutil.copyfile('windows/bin/ffmpeg.exe', 'macos/bin/ffmpeg.exe'); shutil.copyfile('windows/bin/qjs.exe', 'macos/bin/qjs.exe')"
           python -m unittest discover -s tests -p test_links.py -v
+          python -m unittest discover -s tests -p test_settings.py -v
+          node tests/settings-ui.js
 
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: El-Baixador-4.6-x64-Setup
+          name: El-Baixador-4.7-x64-Setup
           path: build/release/El-Baixador-*-x64-Setup.exe
           if-no-files-found: error
           retention-days: 14

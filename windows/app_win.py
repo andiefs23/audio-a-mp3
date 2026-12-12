@@ -1,6 +1,6 @@
 """Windows x64 desktop shell for El Baixador using Edge WebView2 (pywebview).
 
-Reuses the exact 4.6 UI from macos/ui and the portable job controller from macos/core.py.
+Reuses the exact 4.7 UI from macos/ui and the portable job controller from macos/core.py.
 Also serves as the --worker and --smoke-engine entry point when frozen with PyInstaller.
 """
 from __future__ import annotations
@@ -8,6 +8,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import plistlib
 from pathlib import Path
 import subprocess
 import sys
@@ -26,7 +27,7 @@ def _resolve_root() -> Path:
 
 
 ROOT = _resolve_root()
-APP_VERSION = '4.6'
+APP_VERSION = plistlib.loads((ROOT / 'Info.plist').read_bytes())['CFBundleShortVersionString']
 GITHUB_REPO = 'andiefs23/audio-a-mp3'
 
 
@@ -71,6 +72,9 @@ def _run_self_test() -> int:
     ui_index = ROOT / 'ui' / 'index.html'
     assert ffmpeg.is_file(), f'Missing ffmpeg binary: {ffmpeg}'
     assert qjs.is_file(), f'Missing qjs binary: {qjs}'
+    assert (ROOT / 'ui/settings.js').is_file()
+    assert (ROOT / 'ui/settings.css').is_file()
+    assert WindowsController().settings.version == APP_VERSION
     assert ui_index.is_file(), f'Missing UI index: {ui_index}'
     assert 'El Baixador' in ui_index.read_text(encoding='utf-8'), 'UI title mismatch'
     assert platform_index('https://www.youtube.com/watch?v=dQw4w9WgXcQ') == 0
@@ -129,6 +133,15 @@ class WindowsController:
         _ensure_paths()
         from core import LocalFiles, QualityProbe, Row
         self.ffmpeg = ROOT / 'bin' / ('ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
+        from app_settings import Settings
+        self.settings = Settings(
+            APP_VERSION, webbrowser.open,
+            lambda version: _msgbox(
+                f'Descarrega El Baixador {version}?',
+                'Vols obrir la descàrrega oficial de GitHub? Tu decideixes si instal·les el fitxer.',
+                0x124,  # MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2
+            ) == 6,
+        )
         self.files = LocalFiles(self.ffmpeg)
         self.rows = [Row(ROOT, i) for i in range(5)]
         self.probe = QualityProbe(ROOT)
@@ -234,6 +247,9 @@ class WindowsController:
             return
         if silent:
             return
+        if app_err:
+            _msgbox('No s’ha pogut comprovar la versió de l’app.', 'Torna-ho a provar més tard.', 0x30)
+            return
         if eng_res and eng_res.get('updated'):
             _msgbox(
                 'Motor de descàrregues actualitzat',
@@ -264,6 +280,8 @@ class WindowsController:
             _msgbox('No s’ha pogut completar l’acció.', 'Torna-ho a provar. Si continua passant, tanca i torna a obrir l’app.', 0x10)
 
     def handle(self, payload: dict) -> None:
+        if self.settings.handle(payload):
+            return
         import webview
         from core import parse_row_index
         from platforms import platform_index
@@ -473,6 +491,8 @@ class WindowsController:
                 traceback.print_exc()
 
     def poll_once(self) -> None:
+        if self.ready:
+            self.settings.flush(self.js)
         if self.ready and not self.auto_update_started and time.monotonic() - self.opened_at > 8.0:
             self.auto_update_started = True
             from updater import should_auto_check

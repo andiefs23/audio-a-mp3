@@ -1,4 +1,4 @@
-<!doctype html><html lang="ca"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>El Baixador</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="identity.css"></head><body>
+<!doctype html><html lang="ca"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>El Baixador</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="identity.css"><link rel="stylesheet" href="settings.css"></head><body>
 <div class="backdrop" aria-hidden="true"></div>
 <main>
 <header><h1>El Baixador<span>.</span></h1>
@@ -77,4 +77,23 @@
 </div>
 </article>
 <p id="preview-note" class="muted preview-note" hidden>Previsualització de la interfície. Obre l’app de Mac per convertir i desar àudios.</p>
-</section></main><script src="platforms.js"></script><script src="app.js"></script></body></html>
+</section></main>
+<button id="settings-open" aria-label="Configuració" title="Configuració" aria-haspopup="dialog" aria-controls="preferences">
+  <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+    <path d="M10 2h4l.6 2.6 2.1 1.2 2.6-.7 2 3.5-2 1.9v3l2 1.9-2 3.5-2.6-.7-2.1 1.2L14 22h-4l-.6-2.6-2.1-1.2-2.6.7-2-3.5 2-1.9v-3l-2-1.9 2-3.5 2.6.7 2.1-1.2Z"/><circle cx="12" cy="12" r="3.3"/>
+  </svg>
+</button>
+<dialog id="preferences" aria-labelledby="prefs-title">
+  <div class="settings-row"><h2 id="prefs-title">Configuració</h2><button id="settings-close" aria-label="Tanca la configuració" autofocus>×</button></div>
+  <div class="settings-row version-block">
+    <div><strong>El Baixador <span id="installed">—</span></strong><p id="settings-state" role="status"></p></div>
+    <button class="primary" id="settings-update" hidden>Actualitza</button>
+    <button class="secondary" id="settings-retry" hidden>Torna-ho a provar</button>
+  </div>
+  <label for="suggestion">Envia un suggeriment</label>
+  <textarea id="suggestion" maxlength="400" rows="3" placeholder="Què milloraries?" aria-describedby="privacy" spellcheck="false"></textarea>
+  <p id="privacy">En continuar, el text s’obrirà a GitHub com a esborrany. Si el publiques, serà públic. Evita-hi les dades personals.</p>
+  <button class="primary" id="continue" disabled>Continua a GitHub ↗</button>
+  <p id="settings-notice" role="status"></p>
+</dialog>
+<script src="platforms.js"></script><script src="app.js"></script><script src="settings.js"></script></body></html>
