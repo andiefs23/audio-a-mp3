@@ -54,9 +54,7 @@ def accept(installer, installed):
 def run(installer, installed):
     import psutil
     import winreg
-    import win32api
-    import win32event
-    import win32process
+    import _winapi
     # Exercise redirects, TLS and streaming verification against the real public previous release.
     info = metadata('4.7.1', 76084431, '662bb1a933792a4984e0c6c62cf1d7334bc5b761fe778461af12c84d3472d33c')
     with patch.object(updater, '_fetch_json', return_value=info):
@@ -71,11 +69,13 @@ def run(installer, installed):
                           stdout=subprocess.PIPE, text=True) as host:
         child_pid = host.stdout.readline().strip()
         assert child_pid.isdigit(), child_pid
-        handle = win32api.OpenProcess(0x100000 | 0x1000, False, int(child_pid))
-        assert host.wait(timeout=20) == 0
-        assert win32event.WaitForSingleObject(handle, 120000) == 0, 'Installer timeout'
-        code = win32process.GetExitCodeProcess(handle)
-        handle.Close()
+        handle = _winapi.OpenProcess(0x100000 | 0x1000, False, int(child_pid))
+        try:
+            assert host.wait(timeout=20) == 0
+            assert _winapi.WaitForSingleObject(handle, 120000) == 0, 'Installer timeout'
+            code = _winapi.GetExitCodeProcess(handle)
+        finally:
+            _winapi.CloseHandle(handle)
         assert code == 0, f'Automatic installer exit code {code}'
     assert version.read_text().strip() == app_win.APP_VERSION
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
