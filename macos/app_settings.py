@@ -18,10 +18,11 @@ def suggestion_url(message):
 
 
 class Settings:
-    def __init__(self, version, open_browser, confirm):
+    def __init__(self, version, open_browser, confirm=None, *, offer_update=None):
         self.version = version
         self.open_browser = open_browser
         self.confirm = confirm
+        self.offer_update = offer_update
         self.events = queue.SimpleQueue()
         self.lock = threading.Lock()
         self.checking = False
@@ -63,8 +64,11 @@ class Settings:
         elif action == 'settingsDownload':
             with self.lock:
                 release = self.release
-            if release and release['available'] and self.confirm(release['version']):
-                self._open(release['url'], 'download')
+            if release and release['available']:
+                if self.offer_update:
+                    self.offer_update(release)
+                elif self.confirm and self.confirm(release['version']):
+                    self._open(release['url'], 'download')
         elif action == 'settingsSuggest':
             try:
                 url = suggestion_url(payload.get('message'))

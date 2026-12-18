@@ -237,15 +237,18 @@ def check_app_update(current_version: str, repo: str) -> dict:
 
     available = normalized(latest) > normalized(current_version)
     url = ''
+    installer = {}
     if available:
         suffix = 'x64-Setup.exe' if sys.platform == 'win32' else 'arm64.dmg'
         name = f'El-Baixador-{latest}-{suffix}'
         url = f'https://github.com/{repo}/releases/download/{tag}/{name}'
-        if not any(a.get('state') == 'uploaded' and a.get('size', 0) > 0
-                   and a.get('name') == name and a.get('browser_download_url') == url
-                   for a in data.get('assets', [])):
+        assets = [a for a in data.get('assets', []) if a.get('name') == name]
+        if (len(assets) != 1 or assets[0].get('state') != 'uploaded' or
+                assets[0].get('size', 0) <= 0 or assets[0].get('browser_download_url') != url):
             raise ValueError('No matching official installer')
-    return dict(available=available, version=latest, url=url, notes=str(data.get('body') or '')[:400])
+        if sys.platform == 'win32':
+            installer = dict(size=assets[0]['size'], digest=assets[0].get('digest'))
+    return dict(available=available, version=latest, url=url, notes=str(data.get('body') or '')[:400], **installer)
 
 
 def _load_state(state_path: Path | None = None) -> dict:

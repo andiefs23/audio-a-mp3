@@ -65,6 +65,8 @@ def _run_self_test(result_path: str | None = None) -> int:
     from core import LocalFiles
     from platforms import platform_index
     from updater import installed_engine_versions
+    import auto_update
+    assert callable(auto_update.install)
 
     ffmpeg = ROOT / 'bin' / ('ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
     qjs = ROOT / 'bin' / ('qjs.exe' if os.name == 'nt' else 'qjs')
@@ -162,14 +164,7 @@ class WindowsController:
         from core import LocalFiles, QualityProbe, Row
         self.ffmpeg = ROOT / 'bin' / ('ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
         from app_settings import Settings
-        self.settings = Settings(
-            APP_VERSION, webbrowser.open,
-            lambda version: _msgbox(
-                f'Descarrega El Baixador {version}?',
-                'Vols obrir la descàrrega oficial de GitHub? Tu decideixes si instal·les el fitxer.',
-                0x124,  # MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2
-            ) == 6,
-        )
+        self.settings = Settings(APP_VERSION, webbrowser.open, offer_update=self.offer_update)
         self.files = LocalFiles(self.ffmpeg)
         self.rows = [Row(ROOT, i) for i in range(5)]
         self.probe = QualityProbe(ROOT)
@@ -182,6 +177,11 @@ class WindowsController:
         self.pending_prepare = None
         self.update_checking = False
         self.auto_update_started = False
+        self.update_pending = None
+        self.update_prompt = False
+        self.updating = False
+        self.restart_ready = False
+        self.active_actions = 0
         self.lock = threading.RLock()
 
     def js(self, script: str) -> None:
@@ -233,11 +233,14 @@ class WindowsController:
         )
 
     def check_updates(self, silent: bool = False) -> None:
-        if self.update_checking:
+        with self.lock:
+            busy = self.update_checking or self.update_prompt or self.updating or self.closing
+            if not busy:
+                self.update_checking = True
+        if busy:
             if not silent:
                 _msgbox('Comprovant actualitzacions', 'Ja hi ha una comprovació d’actualitzacions en curs.')
             return
-        self.update_checking = True
 
         def _worker() -> None:
             from updater import check_app_update, mark_auto_checked, update_engine
@@ -253,25 +256,84 @@ class WindowsController:
                 app_res = check_app_update(APP_VERSION, GITHUB_REPO)
             except Exception as exc:
                 app_err = str(exc)
-            mark_auto_checked()
+            if not app_err:
+                mark_auto_checked()
             self.update_checking = False
             self._present_update_dialog(silent, eng_res, eng_err, app_res, app_err)
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _work_in_progress(self):
+        return (self.active_actions or self.files.busy or self.pending_prepare is not None
+                or any(r.busy or (r.ready and not r.saved) for r in self.rows))
+
+    def update_status(self, percent):
+        if percent is None:
+            self.js("document.getElementById('win-update')?.remove()")
+            return
+        label = ('Verificant l’actualització…' if percent == 100
+                 else f'Descarregant l’actualització… {percent} %')
+        self.js("""(() => {
+            let d = document.getElementById('win-update');
+            if (!d) {
+                d = document.createElement('dialog');
+                d.id = 'win-update';
+                d.style.cssText = 'background:white;color:var(--ink);border:0;border-radius:20px;padding:26px;box-shadow:0 12px 48px #42001755';
+                d.addEventListener('cancel', e => e.preventDefault());
+                d.innerHTML = '<strong role="status"></strong><p>El Baixador es tornarà a obrir automàticament.</p><progress max="100" style="width:100%%;accent-color:var(--magenta)"></progress>';
+                document.body.appendChild(d);
+                d.showModal();
+            }
+            d.querySelector('strong').textContent = %s;
+            d.querySelector('progress').value = %d;
+        })()""" % (json.dumps(label), percent))
+
+    def offer_update(self, release, silent=False):
+        """One native consent path for startup, the menu and the settings gear."""
+        with self.lock:
+            if self.updating or self.update_prompt or self.closing:
+                return
+            wait = self._work_in_progress() or self.update_checking
+            if wait:
+                self.update_pending = release
+            else:
+                self.update_pending = None
+                self.update_prompt = True
+        if wait:
+            if not silent:
+                _msgbox('Actualització pendent', 'Acaba les operacions en curs i desa els fitxers preparats. T’avisarem quan puguis actualitzar.')
+            return
+        try:
+            version = release['version']
+            if _msgbox(
+                f'Vols instal·lar El Baixador {version}?',
+                f'Tens la versió {APP_VERSION}. Si acceptes, descarregarem i verificarem la versió {version}. '
+                'El Baixador es tancarà, s’actualitzarà i es tornarà a obrir automàticament.',
+                0x124,
+            ) != 6:
+                return
+            with self.lock:
+                if self.closing:
+                    return
+                self.updating = True
+            import auto_update
+            self.update_status(0)
+            self.installer = auto_update.install(release, APP_VERSION, self.update_status)
+            self.restart_ready = True
+            self.window.destroy()
+        except Exception:
+            self.restart_ready = False
+            self.update_status(None)
+            _msgbox('No s’ha pogut actualitzar El Baixador',
+                    'La versió actual continua instal·lada. Comprova la connexió i torna-ho a provar des de «Comprova actualitzacions».', 0x30)
+        finally:
+            with self.lock:
+                self.update_prompt = False
+                self.updating = self.restart_ready
+
     def _present_update_dialog(self, silent, eng_res, eng_err, app_res, app_err) -> None:
         if app_res and app_res.get('available'):
-            ver = app_res.get('version', '')
-            url = app_res.get('url', '')
-            extra = '\n\nEl motor de descàrregues també s’ha actualitzat.' if (eng_res and eng_res.get('updated')) else ''
-            # MB_YESNO | MB_ICONINFORMATION = 0x44, IDYES = 6
-            choice = _msgbox(
-                f'Nova versió d’El Baixador ({ver})',
-                f'Tens instal·lada la versió {APP_VERSION}. Vols descarregar la versió {ver} des de GitHub?{extra}',
-                0x44,
-            )
-            if choice == 6 and url.startswith('https://'):
-                webbrowser.open(url)
+            self.offer_update(app_res, silent)
             return
         if silent:
             return
@@ -308,8 +370,22 @@ class WindowsController:
             _msgbox('No s’ha pogut completar l’acció.', 'Torna-ho a provar. Si continua passant, tanca i torna a obrir l’app.', 0x10)
 
     def handle(self, payload: dict) -> None:
+        with self.lock:
+            if self.closing or self.updating or self.update_prompt:
+                return
         if self.settings.handle(payload):
             return
+        with self.lock:
+            if self.closing or self.updating or self.update_prompt:
+                return
+            self.active_actions += 1
+        try:
+            self._handle_action(payload)
+        finally:
+            with self.lock:
+                self.active_actions -= 1
+
+    def _handle_action(self, payload: dict) -> None:
         import webview
         from core import parse_row_index
         from platforms import platform_index
@@ -506,6 +582,8 @@ class WindowsController:
                     files.append(p)
         if files:
             with self.lock:
+                if self.updating or self.update_prompt or self.closing:
+                    return
                 self.files.add(files)
             self.js('window.dragHighlight && window.dragHighlight(false); window.nativeDrop && window.nativeDrop()')
             self.render()
@@ -519,6 +597,13 @@ class WindowsController:
                 traceback.print_exc()
 
     def poll_once(self) -> None:
+        with self.lock:
+            if self.updating or self.closing:
+                return
+            if (self.update_pending and not self.update_prompt and not self.update_checking
+                    and not self._work_in_progress()):
+                offer, self.update_pending = self.update_pending, None
+                threading.Thread(target=self.offer_update, args=(offer, True), daemon=True).start()
         if self.ready:
             self.settings.flush(self.js)
         if self.ready and not self.auto_update_started and time.monotonic() - self.opened_at > 8.0:
@@ -560,6 +645,8 @@ class WindowsController:
 
     def on_closing(self) -> bool:
         with self.lock:
+            if self.updating and not self.restart_ready:
+                return False
             busy = self.files.busy or any(row.busy for row in self.rows)
         if busy:
             # MB_YESNO | MB_ICONQUESTION = 0x24
@@ -614,6 +701,8 @@ def main() -> int:
     from webview.dom import DOMEventHandler
     from webview.menu import Menu, MenuAction, MenuSeparator
 
+    import auto_update
+    auto_update.cleanup()
     controller = WindowsController()
     # Any file paths passed as CLI arguments ("Open with...")
     cli_files = [arg for arg in sys.argv[1:] if not arg.startswith('-') and Path(arg).is_file()]

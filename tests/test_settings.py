@@ -40,7 +40,7 @@ class SettingsTests(unittest.TestCase):
             controller = app_win.WindowsController()
             version = controller.settings.version
             controller.settings.open_browser = browser
-            controller.settings.confirm = confirm
+            controller.settings.offer_update = confirm
         expected = (plistlib.loads((ROOT/'macos/Info.plist').read_bytes())['CFBundleShortVersionString']
                     if platform == 'darwin' else (ROOT/'windows/VERSION').read_text().strip())
         self.assertEqual(version, expected)
@@ -65,11 +65,19 @@ class SettingsTests(unittest.TestCase):
             confirm.assert_not_called()
             self.assertEqual(check(release('99.1')), 'available')
             controller.handle(dict(action='settingsDownload'))
-            confirm.assert_called_once_with('99.1')
+            if platform == 'darwin':
+                confirm.assert_called_once_with('99.1')
+            else:
+                self.assertEqual(confirm.call_args.args[0]['version'], '99.1')
+                confirm.assert_called_once()
             browser.assert_not_called()
             confirm.return_value = True
             controller.handle(dict(action='settingsDownload', url='https://invalid.example'))
-            browser.assert_called_once_with(release('99.1')['assets'][int(platform=='win32')]['browser_download_url'])
+            if platform == 'darwin':
+                browser.assert_called_once_with(release('99.1')['assets'][0]['browser_download_url'])
+            else:
+                self.assertEqual(confirm.call_args.args[0]['url'], release('99.1')['assets'][1]['browser_download_url'])
+                browser.assert_not_called()
             browser.reset_mock()
             self.assertEqual(check(ConnectionError('offline')), 'offline')
             controller.handle(dict(action='settingsDownload'))

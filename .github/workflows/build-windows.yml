@@ -39,7 +39,7 @@ jobs:
       - name: Install Python build and runtime dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pyinstaller pywebview yt-dlp yt-dlp-ejs certifi cryptography pycryptodomex mutagen brotli requests urllib3 websockets
+          python -m pip install pyinstaller pywebview yt-dlp yt-dlp-ejs certifi cryptography pycryptodomex mutagen brotli requests urllib3 websockets psutil
 
       - name: Build, package (NSIS), and verify Windows x64 installer
         run: python scripts/build-windows.py
@@ -49,6 +49,7 @@ jobs:
           python -c "import os, shutil; from pathlib import Path; Path('macos/bin').mkdir(parents=True, exist_ok=True); shutil.copyfile('windows/bin/ffmpeg.exe', 'macos/bin/ffmpeg.exe'); shutil.copyfile('windows/bin/qjs.exe', 'macos/bin/qjs.exe')"
           python -m unittest discover -s tests -p test_links.py -v
           python -m unittest discover -s tests -p test_settings.py -v
+          python -m unittest discover -s tests -p test_windows_update.py -v
           node tests/settings-ui.js
 
       - name: Upload Windows installer artifact

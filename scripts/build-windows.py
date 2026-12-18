@@ -118,6 +118,7 @@ def syntax_check() -> None:
     print('[check] Syntax-checking Python sources...')
     files = [
         WIN_DIR / 'app_win.py',
+        WIN_DIR / 'auto_update.py',
         MACOS_DIR / 'app_settings.py',
         MACOS_DIR / 'core.py',
         MACOS_DIR / 'worker.py',
@@ -155,6 +156,7 @@ def run_pyinstaller(ffmpeg: Path, qjs: Path) -> Path:
         '--paths', str(MACOS_DIR),
         '--paths', str(MACOS_DIR / 'network'),
         '--paths', str(WIN_NETWORK),
+        '--paths', str(WIN_DIR),
         '--add-data', f'{WIN_DIR / "VERSION"}{sep}.',
         '--add-data', f'{MACOS_DIR / "ui"}{sep}ui',
         '--add-data', f'{MACOS_DIR / "network"}{sep}network',
@@ -170,6 +172,7 @@ def run_pyinstaller(ffmpeg: Path, qjs: Path) -> Path:
         '--hidden-import', 'platforms',
         '--hidden-import', 'app_settings',
         '--hidden-import', 'updater',
+        '--hidden-import', 'auto_update',
         '--hidden-import', 'session_state',
         '--hidden-import', 'bootstrap',
         '--hidden-import', 'Download',
@@ -323,7 +326,7 @@ def verify_windows_build(exe: Path, installer: Path) -> None:
 
     install_dir = Path(os.environ['LOCALAPPDATA']) / 'Programs' / 'ElBaixador'
     # Exercise an in-place upgrade from the original public build only on a fresh CI VM.
-    if os.environ.get('GITHUB_ACTIONS') == 'true' and read_version() == '4.7.1':
+    if os.environ.get('GITHUB_ACTIONS') == 'true' and read_version() == '4.8.0':
         with tempfile.TemporaryDirectory(prefix='win-upgrade-') as tmp:
             previous = Path(tmp) / '4.7-Setup.exe'
             download_file('https://github.com/andiefs23/audio-a-mp3/releases/download/v4.7/El-Baixador-4.7-x64-Setup.exe', previous)
@@ -332,10 +335,13 @@ def verify_windows_build(exe: Path, installer: Path) -> None:
             assert (install_dir / 'ElBaixador.exe').is_file()
             print('[test] Installed previous 4.7 for upgrade test')
 
-    # Silent NSIS install -> verify installed ElBaixador.exe --self-test & YouTube MP3 conversion -> silent uninstall
+    installed_exe = install_dir / 'ElBaixador.exe'
+    if os.environ.get('GITHUB_ACTIONS') == 'true':
+        subprocess.run([sys.executable, str(ROOT / 'tests' / 'windows_upgrade.py'),
+                        str(installer), str(installed_exe)], check=True, timeout=260)
+        _verify_self_test(installed_exe, 'After automatic restart')
     print('[test] Testing silent NSIS install & installed executable...')
     subprocess.run([str(installer), '/S'], check=True, timeout=120)
-    installed_exe = install_dir / 'ElBaixador.exe'
     uninstaller = install_dir / 'Desinstalla.exe'
     installed_ffmpeg = install_dir / '_internal' / 'bin' / 'ffmpeg.exe'
     assert installed_exe.is_file(), f'Installed exe missing: {installed_exe}'
