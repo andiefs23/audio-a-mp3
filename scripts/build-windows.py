@@ -226,10 +226,25 @@ def build_nsis(version: str) -> Path:
     return out_exe
 
 
+def _verify_self_test(exe: Path, label: str) -> dict:
+    with tempfile.TemporaryDirectory(prefix='win-selftest-') as tmp:
+        res_file = Path(tmp) / 'selftest.json'
+        subprocess.run(
+            [str(exe), '--self-test', '--self-test-result', str(res_file)],
+            capture_output=True, text=True, timeout=60, check=True,
+        )
+        assert res_file.is_file(), f'{label}: self-test did not write {res_file}'
+        data = json.loads(res_file.read_text(encoding='utf-8'))
+        assert data.get('ok') is True, f'{label}: unexpected self-test payload: {data}'
+        assert data.get('windows_network_loaded') is True, f'{label}: WindowsNetwork not loaded: {data}'
+        assert data.get('windows_network'), f'{label}: WindowsNetwork diagnostic empty: {data}'
+        print(f'[test] {label}: {json.dumps(data, ensure_ascii=False)}')
+        return data
+
+
 def verify_windows_build(exe: Path, installer: Path) -> None:
     print('[test] Running frozen --self-test...')
-    res = subprocess.run([str(exe), '--self-test'], capture_output=True, text=True, timeout=60, check=True)
-    print(res.stdout.strip())
+    _verify_self_test(exe, 'Frozen self-test')
 
     # Test frozen --worker save mode end-to-end
     print('[test] Testing frozen --worker save mode...')
@@ -284,11 +299,9 @@ def verify_windows_build(exe: Path, installer: Path) -> None:
     assert installed_exe.is_file(), f'Installed exe missing: {installed_exe}'
     assert uninstaller.is_file(), f'Uninstaller missing: {uninstaller}'
     try:
-        res2 = subprocess.run([str(installed_exe), '--self-test'], capture_output=True, text=True, timeout=60, check=True)
-        print('[test] Installed self-test:', res2.stdout.strip())
-        assert 'windows_network=' in res2.stdout, f'Expected WindowsNetwork verification in self-test: {res2.stdout}'
+        _verify_self_test(installed_exe, 'Installed self-test')
 
-        # Installed executable YouTube -> playable MP3 verification (separating runner IP gate from packaging errors)
+        # Installed executable YouTube -> playable MP3 verification
         print('[test] Testing installed ElBaixador.exe --worker YouTube -> MP3...')
         with tempfile.TemporaryDirectory(prefix='win-installed-yt-') as tmp:
             w = Path(tmp) / 'work_mp3'
@@ -298,9 +311,10 @@ def verify_windows_build(exe: Path, installer: Path) -> None:
                 capture_output=True, text=True, timeout=120,
             )
             rtxt = (w / 'result.txt').read_text(encoding='utf-8').strip() if (w / 'result.txt').is_file() else ''
-            wlog = (w / 'worker.log').read_text(encoding='utf-8', errors='replace')[-600:] if (w / 'worker.log').is_file() else ''
-            assert 'No module named' not in (rtxt + wlog + r.stdout + r.stderr), (
-                f'Packaging import error in installed worker: {rtxt}\n{wlog}'
+            wlog = (w / 'worker.log').read_text(encoding='utf-8', errors='replace')[-1500:] if (w / 'worker.log').is_file() else ''
+            combined = f'{rtxt}\n{wlog}\n{r.stdout}\n{r.stderr}'
+            assert 'No module named' not in combined and 'ModuleNotFoundError' not in combined, (
+                f'Packaging import error in installed worker:\n{combined}'
             )
             if r.returncode == 0 and rtxt.startswith('OK\n'):
                 produced = Path(rtxt.splitlines()[1])
@@ -312,7 +326,13 @@ def verify_windows_build(exe: Path, installer: Path) -> None:
                 assert not ff_check.stderr.strip(), f'MP3 decode errors: {ff_check.stderr}'
                 print(f'[test] Installed YouTube MP3 PLAYABLE OK: {produced.name} ({produced.stat().st_size} bytes)')
             else:
-                print(f'[test] Installed YouTube MP3 RUNNER_BLOCKED (packaging OK, no import errors): rc={r.returncode} result={rtxt[:300]}')
+                low = combined.lower()
+                ip_gate = any(k in low for k in ('sign in to confirm', 'not a bot', 'too many requests', 'http error 429', 'captcha'))
+                tag = 'RUNNER_IP_GATE' if ip_gate else 'LIVE_UNVERIFIED'
+                print(f'[test] Installed YouTube MP3 {tag}: rc={r.returncode}')
+                print(f'[test] result.txt:\n{rtxt}')
+                if wlog.strip():
+                    print(f'[test] worker.log tail:\n{wlog}')
     finally:
         subprocess.run([str(uninstaller), '/S'], check=True, timeout=60)
         time.sleep(2.0)

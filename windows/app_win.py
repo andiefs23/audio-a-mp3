@@ -57,7 +57,7 @@ def _run_worker(argv: list[str]) -> int:
     return int(Download.main() or 0)
 
 
-def _run_self_test() -> int:
+def _run_self_test(result_path: str | None = None) -> int:
     """Headless Windows verification of bundled binaries, UI assets, and local MP3 conversion."""
     _ensure_paths()
     import math
@@ -134,7 +134,20 @@ def _run_self_test() -> int:
         assert not lf.error, f'LocalFiles error: {lf.error}'
         assert lf.output and Path(lf.output).is_file() and Path(lf.output).stat().st_size > 2000, f'Bad MP3 output: {lf.output}'
 
-    print(f'SELF_TEST_OK version={APP_VERSION} yt-dlp={eng["yt-dlp"]} yt-dlp-ejs={eng["yt-dlp-ejs"]} windows_network={win_net}')
+    payload = {
+        'ok': True,
+        'version': APP_VERSION,
+        'yt_dlp': eng['yt-dlp'],
+        'yt_dlp_ejs': eng['yt-dlp-ejs'],
+        'windows_network_loaded': ('WindowsNetwork' in sys.modules) if os.name == 'nt' else False,
+        'windows_network': win_net,
+    }
+    if result_path:
+        out = Path(result_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+    if sys.stdout is not None:
+        print(f'SELF_TEST_OK version={APP_VERSION} yt-dlp={eng["yt-dlp"]} yt-dlp-ejs={eng["yt-dlp-ejs"]} windows_network={win_net}')
     return 0
 
 
@@ -588,7 +601,10 @@ def main() -> int:
     if len(sys.argv) >= 2 and sys.argv[1] == '--worker':
         return _run_worker(sys.argv[2:])
     if len(sys.argv) >= 2 and sys.argv[1] == '--self-test':
-        return _run_self_test()
+        result_path = None
+        if len(sys.argv) >= 4 and sys.argv[2] == '--self-test-result':
+            result_path = sys.argv[3]
+        return _run_self_test(result_path)
 
     mutex = _acquire_single_instance_mutex()
     if mutex is False:
