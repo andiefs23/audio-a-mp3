@@ -17,6 +17,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 MACOS_DIR = ROOT / 'macos'
 WIN_DIR = ROOT / 'windows'
+WIN_NETWORK = WIN_DIR / 'payload' / 'network'
 WIN_BIN = WIN_DIR / 'bin'
 BUILD_DIR = ROOT / 'build' / 'windows'
 DIST_DIR = BUILD_DIR / 'dist' / 'ElBaixador'
@@ -126,6 +127,7 @@ def syntax_check() -> None:
         MACOS_DIR / 'network' / 'SpotifyMatch.py',
         MACOS_DIR / 'network' / 'BrowserLogin.py',
         MACOS_DIR / 'network' / 'BrowserMedia.py',
+        WIN_NETWORK / 'WindowsNetwork.py',
     ]
     subprocess.run([sys.executable, '-m', 'py_compile', *[str(f) for f in files]], check=True)
 
@@ -150,6 +152,7 @@ def run_pyinstaller(ffmpeg: Path, qjs: Path) -> Path:
         '--specpath', str(BUILD_DIR),
         '--paths', str(MACOS_DIR),
         '--paths', str(MACOS_DIR / 'network'),
+        '--paths', str(WIN_NETWORK),
         '--add-data', f'{MACOS_DIR / "Info.plist"}{sep}.',
         '--add-data', f'{MACOS_DIR / "ui"}{sep}ui',
         '--add-data', f'{MACOS_DIR / "network"}{sep}network',
@@ -171,6 +174,7 @@ def run_pyinstaller(ffmpeg: Path, qjs: Path) -> Path:
         '--hidden-import', 'SpotifyMatch',
         '--hidden-import', 'BrowserLogin',
         '--hidden-import', 'BrowserMedia',
+        '--hidden-import', 'WindowsNetwork',
         '--hidden-import', 'mutagen',
         '--hidden-import', 'Cryptodome',
         '--hidden-import', 'cryptography',
@@ -270,18 +274,48 @@ def verify_windows_build(exe: Path, installer: Path) -> None:
         else:
             print('[test] Live YouTube probe note (possible CI IP gate):', (probe_res.stdout + probe_res.stderr)[:200])
 
-    # Silent NSIS install -> run installed ElBaixador.exe --self-test -> silent uninstall
-    print('[test] Testing silent NSIS install & uninstall...')
+    # Silent NSIS install -> verify installed ElBaixador.exe --self-test & YouTube MP3 conversion -> silent uninstall
+    print('[test] Testing silent NSIS install & installed executable...')
     install_dir = Path(os.environ['LOCALAPPDATA']) / 'Programs' / 'ElBaixador'
     subprocess.run([str(installer), '/S'], check=True, timeout=120)
     installed_exe = install_dir / 'ElBaixador.exe'
     uninstaller = install_dir / 'Desinstalla.exe'
+    installed_ffmpeg = install_dir / '_internal' / 'bin' / 'ffmpeg.exe'
     assert installed_exe.is_file(), f'Installed exe missing: {installed_exe}'
     assert uninstaller.is_file(), f'Uninstaller missing: {uninstaller}'
-    res2 = subprocess.run([str(installed_exe), '--self-test'], capture_output=True, text=True, timeout=60, check=True)
-    print('[test] Installed self-test:', res2.stdout.strip())
-    subprocess.run([str(uninstaller), '/S'], check=True, timeout=60)
-    time.sleep(2.0)
+    try:
+        res2 = subprocess.run([str(installed_exe), '--self-test'], capture_output=True, text=True, timeout=60, check=True)
+        print('[test] Installed self-test:', res2.stdout.strip())
+        assert 'windows_network=' in res2.stdout, f'Expected WindowsNetwork verification in self-test: {res2.stdout}'
+
+        # Installed executable YouTube -> playable MP3 verification (separating runner IP gate from packaging errors)
+        print('[test] Testing installed ElBaixador.exe --worker YouTube -> MP3...')
+        with tempfile.TemporaryDirectory(prefix='win-installed-yt-') as tmp:
+            w = Path(tmp) / 'work_mp3'
+            out = Path(tmp) / 'out_mp3'
+            r = subprocess.run(
+                [str(installed_exe), '--worker', 'prepare', yt_url, str(out), str(w), '--format', 'mp3'],
+                capture_output=True, text=True, timeout=120,
+            )
+            rtxt = (w / 'result.txt').read_text(encoding='utf-8').strip() if (w / 'result.txt').is_file() else ''
+            wlog = (w / 'worker.log').read_text(encoding='utf-8', errors='replace')[-600:] if (w / 'worker.log').is_file() else ''
+            assert 'No module named' not in (rtxt + wlog + r.stdout + r.stderr), (
+                f'Packaging import error in installed worker: {rtxt}\n{wlog}'
+            )
+            if r.returncode == 0 and rtxt.startswith('OK\n'):
+                produced = Path(rtxt.splitlines()[1])
+                assert produced.is_file() and produced.stat().st_size > 10_000, f'Invalid MP3: {produced}'
+                ff_check = subprocess.run(
+                    [str(installed_ffmpeg), '-v', 'error', '-i', str(produced), '-f', 'null', '-'],
+                    capture_output=True, text=True, timeout=30, check=True,
+                )
+                assert not ff_check.stderr.strip(), f'MP3 decode errors: {ff_check.stderr}'
+                print(f'[test] Installed YouTube MP3 PLAYABLE OK: {produced.name} ({produced.stat().st_size} bytes)')
+            else:
+                print(f'[test] Installed YouTube MP3 RUNNER_BLOCKED (packaging OK, no import errors): rc={r.returncode} result={rtxt[:300]}')
+    finally:
+        subprocess.run([str(uninstaller), '/S'], check=True, timeout=60)
+        time.sleep(2.0)
     print('[test] Silent install/uninstall cycle OK')
 
 

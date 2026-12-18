@@ -95,6 +95,22 @@ def _run_self_test() -> int:
     )
     assert qjs_res.returncode == 0, f'qjs failed: {qjs_res.stderr}'
 
+    # Verify Download.options() with a YouTube URL (offline, zero network requests) and WindowsNetwork loading
+    import Download
+    with tempfile.TemporaryDirectory(prefix='ElBaixador-opts-') as opts_tmp:
+        yt_opts = Download.options(
+            Path(opts_tmp),
+            'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+            qjs=qjs,
+            media_format='mp3',
+        )
+        assert isinstance(yt_opts, dict) and 'js_runtimes' in yt_opts, 'Download.options returned invalid dict'
+    win_net = 'n/a'
+    if os.name == 'nt':
+        assert 'WindowsNetwork' in sys.modules, 'WindowsNetwork module was not loaded by Download.options()'
+        assert Download.NETWORK_INFO, 'WindowsNetwork diagnostic was not populated'
+        win_net = Download.NETWORK_INFO
+
     # End-to-end local WAV -> MP3 conversion via LocalFiles
     with tempfile.TemporaryDirectory(prefix='ElBaixador-selftest-') as tmp:
         wav_path = Path(tmp) / 'tone.wav'
@@ -118,7 +134,7 @@ def _run_self_test() -> int:
         assert not lf.error, f'LocalFiles error: {lf.error}'
         assert lf.output and Path(lf.output).is_file() and Path(lf.output).stat().st_size > 2000, f'Bad MP3 output: {lf.output}'
 
-    print(f'SELF_TEST_OK version={APP_VERSION} yt-dlp={eng["yt-dlp"]} yt-dlp-ejs={eng["yt-dlp-ejs"]}')
+    print(f'SELF_TEST_OK version={APP_VERSION} yt-dlp={eng["yt-dlp"]} yt-dlp-ejs={eng["yt-dlp-ejs"]} windows_network={win_net}')
     return 0
 
 
