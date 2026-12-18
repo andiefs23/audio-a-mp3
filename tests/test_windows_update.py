@@ -12,6 +12,7 @@ from urllib.response import addinfourl
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'macos'), str(ROOT / 'windows')]
 import app_win
+import release_asset
 import auto_update as update
 import updater
 
@@ -29,7 +30,7 @@ class Verification(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.enterContext(patch.object(update, 'UPDATES', self.root))
-        self.network = self.enterContext(patch.object(update, '_open'))
+        self.network = self.enterContext(patch.object(release_asset, '_open'))
 
     def test_release_source_and_download(self):
         asset = dict(state='uploaded', name=FILE, size=len(DATA), digest=RELEASE['digest'], browser_download_url=URL)
@@ -49,7 +50,7 @@ class Verification(unittest.TestCase):
 
     def test_reject_metadata_before_download(self):
         for changed in [dict(url=URL+'?redirect'), dict(available=False), dict(size=0),
-                        dict(size=update.MAX_BYTES+1), dict(digest=None), dict(digest='sha1:abc'),
+                        dict(size=release_asset.MAX_BYTES+1), dict(digest=None), dict(digest='sha1:abc'),
                         dict(url='http://github.com/x.exe'), dict(version='../bad')]:
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 update.download({**RELEASE, **changed}, '4.8.0', Mock())
@@ -74,7 +75,7 @@ class Verification(unittest.TestCase):
         for url in ('http://github.com/setup', 'https://user@github.com/setup',
                     'https://other.invalid/', 'https://github.com.invalid/'):
             with self.assertRaises(ValueError):
-                update._GitHubRedirect().redirect_request(None, None, 302, '', {}, url)
+                release_asset._GitHubRedirect().redirect_request(None, None, 302, '', {}, url)
 
 
 class Consent(unittest.TestCase):

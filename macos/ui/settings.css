@@ -19,3 +19,8 @@
 #preferences #continue{margin-top:9px;width:100%;min-height:40px}
 #preferences #continue:disabled{background:#eee9eb;color:#756c70}
 #preferences #settings-notice:empty{display:none}
+#app-update{width:min(380px,88vw);padding:24px;border:0;border-radius:22px;background:white;color:var(--ink);box-shadow:0 16px 70px #42001755}
+#app-update::backdrop{background:#29061166;backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}
+#app-update strong{font-size:18px}
+#app-update p{font-size:14px;line-height:1.4;margin:8px 0 16px;color:var(--gray)}
+#update-progress{display:block;width:100%;accent-color:var(--magenta)}

@@ -1,5 +1,9 @@
 """No external calls. Exercise the same native handlers used by the gear."""
 import json
+import hashlib
+import io
+import tempfile
+from urllib.response import addinfourl
 from pathlib import Path
 import plistlib
 import sys
@@ -12,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'macos'), str(ROOT / 'windows')]
 import app_win
 import updater
+import release_asset
 from app_settings import Settings, suggestion_url
 
 if sys.platform == 'darwin':
@@ -28,6 +33,50 @@ def release(version='4.7'):
 
 
 class SettingsTests(unittest.TestCase):
+    def test_platform_only_release_uses_latest_compatible_stable_asset(self):
+        for system, index in [('darwin', 0), ('win32', 1)]:
+            latest = release('4.9.0')
+            latest['assets'].pop(index)
+            history = [latest, dict(release('5.1.0'), draft=True),
+                       dict(release('5.0.0'), prerelease=True), release('4.7'), release('4.8.0')]
+            with patch.object(updater.sys, 'platform', system), patch.object(
+                    updater, '_fetch_json', side_effect=[latest, history, latest, history]):
+                check = updater.check_app_update('4.7', updater.OFFICIAL_REPO)
+                self.assertEqual(check['url'], release('4.8.0')['assets'][index]['browser_download_url'])
+                self.assertFalse(updater.check_app_update('4.8.0', updater.OFFICIAL_REPO)['available'])
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Cocoa only')
+    def test_mac_downloads_only_after_consent_and_opens_verified_image(self):
+        app = App.Controller.alloc().init()
+        app.app_version, app.github_repo = app._read_bundle_meta()
+        app.update_transfer = False
+        app.update_result = None
+        app.ready = False
+        app.alert = Mock(return_value=App.A.NSAlertSecondButtonReturn)
+        data = release('99.1')
+        image = b'installer fixture'
+        asset = data['assets'][0]
+        asset.update(size=len(image), digest='sha256:' + hashlib.sha256(image).hexdigest())
+        with patch.object(updater, '_fetch_json', return_value=data):
+            offered = updater.check_app_update(app.app_version, app.github_repo)
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(App, 'UPDATES', Path(tmp)),
+              patch.object(release_asset, '_open', return_value=addinfourl(
+                  io.BytesIO(image), {}, offered['url'], 200)) as net,
+              patch.object(App.A, 'NSWorkspace') as workspace):
+            app.present_update_dialog((True, {}, '', offered, ''))
+            net.assert_not_called()
+            app.alert.return_value = App.A.NSAlertFirstButtonReturn
+            app.present_update_dialog((True, {}, '', offered, ''))
+            end = time.monotonic() + 3
+            while not app.update_result and time.monotonic() < end:
+                time.sleep(.01)
+            self.assertTrue(app.update_result)
+            self.assertEqual(app.update_result[0].read_bytes(), image)
+            app.poll_update_transfer()
+            net.assert_called_once_with(asset['browser_download_url'])
+            workspace.sharedWorkspace().openURL_.assert_called_once()
+            self.assertFalse(app.update_transfer)
+
     def exercise(self, platform):
         browser = Mock(return_value=True)
         confirm = Mock(return_value=False)

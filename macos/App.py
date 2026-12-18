@@ -18,15 +18,30 @@ sys.path.insert(0, str(ROOT / 'network'))
 os.umask(0o077)
 
 import objc
-from Foundation import NSObject, NSURL, NSTimer, NSMakeRect, NSProcessInfo
+from Foundation import NSObject, NSURL, NSTimer, NSMakeRect, NSProcessInfo, NSURLQuarantinePropertiesKey
 import AppKit as A
 import WebKit as W
 from app_settings import Settings
+import release_asset
+from updater import APP_SUPPORT
 from core import Row, LocalFiles, QualityProbe, parse_row_index
 from platforms import platform_index
 from session_state import connected as session_connected
 
 CONTROLLER = None
+UPDATES = APP_SUPPORT / 'Updates'
+
+
+def installer_url(path, source):
+    """Keep normal macOS download protections on the verified disk image."""
+    file_url = NSURL.fileURLWithPath_(str(path))
+    ok, _ = file_url.setResourceValue_forKey_error_(
+        {'LSQuarantineType': 'LSQuarantineTypeWebDownload',
+         'LSQuarantineDataURL': NSURL.URLWithString_(source)},
+        NSURLQuarantinePropertiesKey, None)
+    if not ok:
+        raise OSError('Could not set the download origin')
+    return file_url
 
 
 class FileWebView(W.WKWebView):
@@ -106,16 +121,16 @@ class Controller(NSObject):
         self.pending_prepare = None
         self.update_checking = False
         self.pending_update_dialog = None
-        self.auto_update_started = False
+        self.next_update_check = self.opened_at + 8.0
+        self.update_transfer = False
+        self.update_result = None
+        self.update_percent = self.shown_percent = 0
+        release_asset.cleanup(UPDATES)
         self.app_version, self.github_repo = self._read_bundle_meta()
         self.settings = Settings(
             self.app_version,
             lambda url: A.NSWorkspace.sharedWorkspace().openURL_(NSURL.URLWithString_(url)),
-            lambda version: self.alert(
-                f'Descarrega El Baixador {version}?',
-                'S’obrirà la descàrrega oficial de GitHub. Tu decideixes si instal·les el fitxer.',
-                ('Cancel·la', 'Descarrega'),
-            ) == A.NSAlertSecondButtonReturn,
+            offer_update=self.offer_update,
         )
         self.app = A.NSApplication.sharedApplication()
         self.app.setActivationPolicy_(A.NSApplicationActivationPolicyRegular)
@@ -209,7 +224,7 @@ class Controller(NSObject):
 
     @objc.python_method
     def start_update_check(self, silent=False):
-        if self.update_checking:
+        if self.update_checking or self.update_transfer:
             if not silent:
                 self.alert('Comprovant actualitzacions', 'Ja hi ha una comprovació d’actualitzacions en curs.')
             return
@@ -229,26 +244,64 @@ class Controller(NSObject):
                 app_res = check_app_update(self.app_version, self.github_repo)
             except Exception as exc:
                 app_err = str(exc)
-            mark_auto_checked()
+            if not app_err:
+                mark_auto_checked()
             self.pending_update_dialog = (silent, eng_res, eng_err, app_res, app_err)
             self.update_checking = False
 
         threading.Thread(target=_worker, daemon=True).start()
 
     @objc.python_method
+    def offer_update(self, release):
+        if self.update_transfer:
+            return
+        choice = self.alert(
+            f'Vols descarregar El Baixador {release["version"]}?',
+            f'Tens la versió {self.app_version}. Descarregarem i verificarem l’actualització. '
+            'Quan s’obri el disc, tanca El Baixador i arrossega la nova versió a Aplicacions.',
+            ('Descarrega', 'Més endavant'),
+        )
+        if choice != A.NSAlertFirstButtonReturn:
+            return
+        self.update_transfer = True
+        self.update_percent = self.shown_percent = 0
+        self.js('window.updateProgress(0)')
+
+        def worker():
+            try:
+                path = release_asset.download(
+                    release, self.app_version, lambda pct: setattr(self, 'update_percent', pct),
+                    platform='darwin', directory=UPDATES,
+                )
+                self.update_result = (path, release['url'])
+            except Exception:
+                self.update_result = (None, None)
+        threading.Thread(target=worker, daemon=True).start()
+
+    @objc.python_method
+    def poll_update_transfer(self):
+        if self.update_result is None:
+            if self.update_percent != self.shown_percent:
+                self.shown_percent = self.update_percent
+                self.js(f'window.updateProgress({self.shown_percent})')
+            return
+        path, url = self.update_result
+        self.update_result = None
+        self.update_transfer = False
+        self.js('window.updateProgress(null)')
+        try:
+            if path and A.NSWorkspace.sharedWorkspace().openURL_(installer_url(path, url)):
+                return
+        except Exception:
+            pass
+        self.alert('No s’ha pogut obrir l’actualització.',
+                   'Torna-ho a provar des de «Comprova actualitzacions». La versió actual continua instal·lada.')
+
+    @objc.python_method
     def present_update_dialog(self, result):
         silent, eng_res, eng_err, app_res, app_err = result
         if app_res and app_res.get('available'):
-            ver = app_res.get('version', '')
-            url = app_res.get('url', '')
-            extra = '\n\nEl motor de descàrregues també s’ha actualitzat.' if (eng_res and eng_res.get('updated')) else ''
-            choice = self.alert(
-                f'Hi ha una nova versió d’El Baixador ({ver})',
-                f'Tens instal·lada la versió {self.app_version}. Pots descarregar la nova versió des de GitHub.{extra}',
-                ('Descarrega la nova versió', 'Més endavant'),
-            )
-            if choice == A.NSAlertFirstButtonReturn and url.startswith('https://'):
-                A.NSWorkspace.sharedWorkspace().openURL_(NSURL.URLWithString_(url))
+            self.offer_update(app_res)
             return
         if silent:
             return
@@ -296,7 +349,7 @@ class Controller(NSObject):
             return
         action = payload.get('action')
         if action == 'ready':
-            print('AudioMp3 4.7: UI_READY', flush=True)
+            print('AudioMp3 4.8.0: UI_READY', flush=True)
             self._window_status('READY')
             self.window_check_at = time.monotonic() + 2
             self.ready = True
@@ -462,12 +515,14 @@ class Controller(NSObject):
                 self.rows[2].native_pending = False
                 self.rows[2].message = 'Instagram no ha pogut completar l’operació. Pots tornar-ho a provar.'
                 self.rows[2].error = str(error)
-        if self.pending_update_dialog is not None:
+        if self.update_transfer:
+            self.poll_update_transfer()
+        if self.pending_update_dialog is not None and not self.update_transfer:
             dialog = self.pending_update_dialog
             self.pending_update_dialog = None
             self.present_update_dialog(dialog)
-        if self.ready and not self.auto_update_started and time.monotonic() - self.opened_at > 8:
-            self.auto_update_started = True
+        if self.ready and time.monotonic() >= self.next_update_check:
+            self.next_update_check = time.monotonic() + 3600
             from updater import should_auto_check
             if should_auto_check():
                 self.start_update_check(silent=True)
@@ -567,7 +622,7 @@ def main():
     global CONTROLLER
     if sys.platform != 'darwin' or platform.machine() != 'arm64':
         raise RuntimeError('Aquesta edició necessita un Mac amb Apple Silicon.')
-    print('AudioMp3 4.7: STARTING', flush=True)
+    print('AudioMp3 4.8.0: STARTING', flush=True)
     app = A.NSApplication.sharedApplication()
     CONTROLLER = Controller.alloc().init()
     app.setDelegate_(CONTROLLER)

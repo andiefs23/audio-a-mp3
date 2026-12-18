@@ -8,7 +8,7 @@ from bootstrap import configure_stdio
 configure_stdio()
 try:
     import platform
-    print('AudioMp3 4.7 ENV',platform.mac_ver()[0],platform.machine(),flush=True)
+    print('AudioMp3 4.8.0 ENV',platform.mac_ver()[0],platform.machine(),flush=True)
     from App import main
     main()
 except Exception:

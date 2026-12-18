@@ -37,7 +37,7 @@ static __typeof__(&Py_RunMain) api_Py_RunMain;
 #include "PythonStartup.h"
 static char log_path[8192];
 static int failed(const char *reason) {
- fprintf(stderr,"AudioMp3 4.7 STARTUP_FAILED: %s\n",reason);
+ fprintf(stderr,"AudioMp3 4.8.0 STARTUP_FAILED: %s\n",reason);
 #ifdef __APPLE__
  int pipefd[2];if(pipe(pipefd)!=0)return 1;
  posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
@@ -55,7 +55,7 @@ int main(int argc,char **argv) {
  umask(0077);
  const char *home=getenv("HOME");
  if(home){char folder[8192];snprintf(folder,sizeof(folder),"%s/Library/Logs",home);mkdir(folder,0700);snprintf(folder,sizeof(folder),"%s/Library/Logs/AudioMp3",home);mkdir(folder,0700);snprintf(log_path,sizeof(log_path),"%s/app.log",folder);int fd=open(log_path,O_WRONLY|O_CREAT|O_APPEND,0600);if(fd>=0){dup2(fd,1);dup2(fd,2);close(fd);}}
- fprintf(stderr,"\nAudioMp3 4.7 NATIVE_START\n");
+ fprintf(stderr,"\nAudioMp3 4.8.0 NATIVE_START\n");
  char executable[4096],resolved[4096],root[8192],runtime[8192],python[8192],script[8192],library[8192];
 #ifdef __APPLE__
  uint32_t length=sizeof(executable);if(_NSGetExecutablePath(executable,&length)||!realpath(executable,resolved))return failed("Executable path unavailable");

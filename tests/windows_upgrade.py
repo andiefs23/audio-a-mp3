@@ -11,6 +11,7 @@ from urllib.response import addinfourl
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'macos'), str(ROOT / 'windows')]
 import app_win
+import release_asset
 import auto_update
 import updater
 
@@ -33,7 +34,7 @@ def accept(installer, installed):
         return addinfourl(installer.open('rb'), {'Content-Length': str(installer.stat().st_size)}, url, 200)
     with (patch.object(updater, '_fetch_json', return_value=info),
           patch.object(app_win, 'APP_VERSION', '4.7.1'),
-          patch.object(auto_update, '_open', side_effect=preview),
+          patch.object(release_asset, '_open', side_effect=preview),
           patch.object(app_win, '_msgbox', return_value=6) as confirm,
           patch.object(app_win.webbrowser, 'open') as browser,
           patch.object(sys, 'frozen', True, create=True),

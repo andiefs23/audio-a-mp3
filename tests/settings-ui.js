@@ -24,6 +24,15 @@ for (const platform of ['mac','windows']) {
   }
   assert.equal(calls.shift().action,'ready');
   const get=id=>elements[id];
+  window.updateProgress(37);
+  assert(get('app-update').open);
+  assert.equal(get('update-progress').value,37);
+  assert(get('update-next').textContent.includes(platform==='windows'?'automàticament':'Aplicacions'));
+  window.updateProgress(100);
+  assert(get('update-label').textContent.includes('Verificant'));
+  get('app-update').onclose = () => {};
+  window.updateProgress(null);
+  assert(!get('app-update').open);
   get('link-url').value='unfinished';
   get('settings-open').onclick();
   assert.equal(calls.shift().action,'settingsCheck');

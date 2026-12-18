@@ -5,6 +5,22 @@
   const next = $('continue');
   const state = $('settings-state');
   const notice = $('settings-notice');
+  const transfer = $('app-update');
+  transfer.addEventListener('cancel', event => event.preventDefault());
+  window.updateProgress = percent => {
+    if (percent === null) {
+      if (transfer.open) transfer.close();
+      return;
+    }
+    $('update-label').textContent = percent === 100
+      ? 'Verificant l’actualització…'
+      : 'Descarregant l’actualització… ' + percent + ' %';
+    $('update-next').textContent = window.pywebview
+      ? 'El Baixador es tornarà a obrir automàticament.'
+      : 'Quan s’obri el disc, arrossega El Baixador a Aplicacions.';
+    $('update-progress').value = percent;
+    if (!transfer.open) transfer.showModal();
+  };
   const check = () => {
     window.settingsChanged({state: native ? 'checking' : 'preview'});
     if (native) send('settingsCheck');

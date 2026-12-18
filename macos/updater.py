@@ -57,7 +57,7 @@ def _inject_tls() -> None:
             pass
 
 
-def _fetch_json(url: str, timeout: int = 15) -> dict:
+def _fetch_json(url: str, timeout: int = 15) -> dict | list:
     _inject_tls()
     req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT, 'Accept': 'application/json'})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -222,16 +222,47 @@ def update_engine(engine_dir: Path | None = None) -> dict:
 OFFICIAL_REPO = 'andiefs23/audio-a-mp3'
 
 
+def _stable(data):
+    return (isinstance(data, dict) and not data.get('draft') and not data.get('prerelease') and
+            re.fullmatch(r'v[0-9]+(?:[.][0-9]+){1,3}', str(data.get('tag_name', ''))))
+
+
+def _asset(data, suffix):
+    tag = data['tag_name']
+    name = f'El-Baixador-{tag[1:]}-{suffix}'
+    url = f'https://github.com/{OFFICIAL_REPO}/releases/download/{tag}/{name}'
+    assets = [a for a in data.get('assets', []) if a.get('name') == name]
+    if not assets:
+        return None
+    if (len(assets) != 1 or assets[0].get('state') != 'uploaded' or
+            assets[0].get('size', 0) <= 0 or assets[0].get('browser_download_url') != url):
+        raise ValueError('Invalid official installer')
+    return assets[0]
+
+
 def check_app_update(current_version: str, repo: str) -> dict:
     """Only offer the matching stable installer from the project's release."""
     if repo != OFFICIAL_REPO or not re.fullmatch(r'[0-9]+(?:[.][0-9]+){1,3}', current_version):
         raise ValueError('Invalid project or installed version')
     data = _fetch_json(f'https://api.github.com/repos/{repo}/releases/latest', timeout=12)
-    tag = data.get('tag_name', '')
-    if (data.get('draft') or data.get('prerelease') or
-            not re.fullmatch(r'v[0-9]+(?:[.][0-9]+){1,3}', tag)):
+    if not _stable(data):
         raise ValueError('Invalid stable release')
-    latest = tag[1:]
+    windows = sys.platform == 'win32'
+    suffix = 'x64-Setup.exe' if windows else 'arm64.dmg'
+    other = 'arm64.dmg' if windows else 'x64-Setup.exe'
+    asset = _asset(data, suffix)
+    if asset is None and _asset(data, other):
+        # A platform-specific hotfix must not break checks on the other OS.
+        history = _fetch_json(f'https://api.github.com/repos/{repo}/releases?per_page=30', timeout=12)
+        if not isinstance(history, list):
+            raise ValueError('Invalid release list')
+        for candidate in sorted((r for r in history if _stable(r)),
+                                key=lambda r: parse_version(r['tag_name']), reverse=True):
+            asset = _asset(candidate, suffix)
+            if asset is not None:
+                data = candidate
+                break
+    latest = data['tag_name'][1:]
     def normalized(version):
         return (parse_version(version) + (0, 0, 0))[:4]
 
@@ -239,15 +270,10 @@ def check_app_update(current_version: str, repo: str) -> dict:
     url = ''
     installer = {}
     if available:
-        suffix = 'x64-Setup.exe' if sys.platform == 'win32' else 'arm64.dmg'
-        name = f'El-Baixador-{latest}-{suffix}'
-        url = f'https://github.com/{repo}/releases/download/{tag}/{name}'
-        assets = [a for a in data.get('assets', []) if a.get('name') == name]
-        if (len(assets) != 1 or assets[0].get('state') != 'uploaded' or
-                assets[0].get('size', 0) <= 0 or assets[0].get('browser_download_url') != url):
+        if asset is None:
             raise ValueError('No matching official installer')
-        if sys.platform == 'win32':
-            installer = dict(size=assets[0]['size'], digest=assets[0].get('digest'))
+        url = asset['browser_download_url']
+        installer = dict(size=asset['size'], digest=asset.get('digest'))
     return dict(available=available, version=latest, url=url, notes=str(data.get('body') or '')[:400], **installer)
 
 
@@ -263,7 +289,7 @@ def _load_state(state_path: Path | None = None) -> dict:
     return {}
 
 
-def should_auto_check(interval_hours: float = 72.0, state_path: Path | None = None) -> bool:
+def should_auto_check(interval_hours: float = 24.0, state_path: Path | None = None) -> bool:
     state = _load_state(state_path)
     last = float(state.get('last_auto_check') or 0.0)
     return (time.time() - last) >= interval_hours * 3600.0

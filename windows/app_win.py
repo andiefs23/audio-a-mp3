@@ -1,6 +1,6 @@
 """Windows x64 desktop shell for El Baixador using Edge WebView2 (pywebview).
 
-Reuses the exact 4.7 UI from macos/ui and the portable job controller from macos/core.py.
+Uses the shared UI from macos/ui and the portable job controller from macos/core.py.
 Also serves as the --worker and --smoke-engine entry point when frozen with PyInstaller.
 """
 from __future__ import annotations
@@ -176,7 +176,7 @@ class WindowsController:
         self.pending_paths: list[str] = []
         self.pending_prepare = None
         self.update_checking = False
-        self.auto_update_started = False
+        self.next_update_check = self.opened_at + 8.0
         self.update_pending = None
         self.update_prompt = False
         self.updating = False
@@ -268,25 +268,7 @@ class WindowsController:
                 or any(r.busy or (r.ready and not r.saved) for r in self.rows))
 
     def update_status(self, percent):
-        if percent is None:
-            self.js("document.getElementById('win-update')?.remove()")
-            return
-        label = ('Verificant l’actualització…' if percent == 100
-                 else f'Descarregant l’actualització… {percent} %')
-        self.js("""(() => {
-            let d = document.getElementById('win-update');
-            if (!d) {
-                d = document.createElement('dialog');
-                d.id = 'win-update';
-                d.style.cssText = 'background:white;color:var(--ink);border:0;border-radius:20px;padding:26px;box-shadow:0 12px 48px #42001755';
-                d.addEventListener('cancel', e => e.preventDefault());
-                d.innerHTML = '<strong role="status"></strong><p>El Baixador es tornarà a obrir automàticament.</p><progress max="100" style="width:100%%;accent-color:var(--magenta)"></progress>';
-                document.body.appendChild(d);
-                d.showModal();
-            }
-            d.querySelector('strong').textContent = %s;
-            d.querySelector('progress').value = %d;
-        })()""" % (json.dumps(label), percent))
+        self.js('window.updateProgress(' + json.dumps(percent) + ')')
 
     def offer_update(self, release, silent=False):
         """One native consent path for startup, the menu and the settings gear."""
@@ -606,8 +588,8 @@ class WindowsController:
                 threading.Thread(target=self.offer_update, args=(offer, True), daemon=True).start()
         if self.ready:
             self.settings.flush(self.js)
-        if self.ready and not self.auto_update_started and time.monotonic() - self.opened_at > 8.0:
-            self.auto_update_started = True
+        if self.ready and time.monotonic() >= self.next_update_check:
+            self.next_update_check = time.monotonic() + 3600
             from updater import should_auto_check
             if should_auto_check():
                 self.check_updates(silent=True)

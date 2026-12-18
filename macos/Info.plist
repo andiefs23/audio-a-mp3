@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>4.7</string>
+	<string>4.8.0</string>
 	<key>CFBundleVersion</key>
-	<string>4701</string>
+	<string>4800</string>
 	<key>ElBaixadorGitHubRepo</key>
 	<string>andiefs23/audio-a-mp3</string>
 	<key>CFBundleIconFile</key>
