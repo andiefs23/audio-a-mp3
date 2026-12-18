@@ -19,7 +19,7 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 BrandingText "El Baixador"
 
-VIProductVersion "${VERSION}.0.0"
+VIProductVersion "${VERSION}.0"
 VIAddVersionKey /LANG=1027 "ProductName" "El Baixador"
 VIAddVersionKey /LANG=1027 "FileDescription" "Instal·lador d’El Baixador"
 VIAddVersionKey /LANG=1027 "FileVersion" "${VERSION}"

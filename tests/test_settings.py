@@ -41,7 +41,9 @@ class SettingsTests(unittest.TestCase):
             version = controller.settings.version
             controller.settings.open_browser = browser
             controller.settings.confirm = confirm
-        self.assertEqual(version, plistlib.loads((ROOT/'macos/Info.plist').read_bytes())['CFBundleShortVersionString'])
+        expected = (plistlib.loads((ROOT/'macos/Info.plist').read_bytes())['CFBundleShortVersionString']
+                    if platform == 'darwin' else (ROOT/'windows/VERSION').read_text().strip())
+        self.assertEqual(version, expected)
         events = []
         def flush():
             controller.settings.flush(lambda js: events.append(json.loads(js.removeprefix('window.settingsChanged(')[:-1])))

@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -27,8 +27,10 @@ USER_AGENT = 'ElBaixador-WinBuild/1.0'
 
 
 def read_version() -> str:
-    info = plistlib.loads((MACOS_DIR / 'Info.plist').read_bytes())
-    return str(info['CFBundleShortVersionString'])
+    version = (WIN_DIR / 'VERSION').read_text(encoding='ascii').strip()
+    if not re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+', version):
+        raise ValueError('Windows VERSION must contain major.minor.patch')
+    return version
 
 
 def download_file(url: str, dest: Path) -> None:
@@ -153,7 +155,7 @@ def run_pyinstaller(ffmpeg: Path, qjs: Path) -> Path:
         '--paths', str(MACOS_DIR),
         '--paths', str(MACOS_DIR / 'network'),
         '--paths', str(WIN_NETWORK),
-        '--add-data', f'{MACOS_DIR / "Info.plist"}{sep}.',
+        '--add-data', f'{WIN_DIR / "VERSION"}{sep}.',
         '--add-data', f'{MACOS_DIR / "ui"}{sep}ui',
         '--add-data', f'{MACOS_DIR / "network"}{sep}network',
         '--add-data', f'{MACOS_DIR / "licenses"}{sep}licenses',
@@ -235,11 +237,41 @@ def _verify_self_test(exe: Path, label: str) -> dict:
         )
         assert res_file.is_file(), f'{label}: self-test did not write {res_file}'
         data = json.loads(res_file.read_text(encoding='utf-8'))
+        assert data.get('version') == read_version(), f'{label}: unexpected version: {data}'
         assert data.get('ok') is True, f'{label}: unexpected self-test payload: {data}'
         assert data.get('windows_network_loaded') is True, f'{label}: WindowsNetwork not loaded: {data}'
         assert data.get('windows_network'), f'{label}: WindowsNetwork diagnostic empty: {data}'
         print(f'[test] {label}: {json.dumps(data, ensure_ascii=False)}')
         return data
+
+
+def _verify_live_mp3(exe: Path, ffmpeg: Path, source: str, url: str) -> bool:
+    from mutagen.mp3 import MP3
+    with tempfile.TemporaryDirectory(prefix='win-live-') as tmp:
+        work = Path(tmp) / 'work'
+        output = Path(tmp) / 'ready'
+        result = subprocess.run(
+            [str(exe), '--worker', 'prepare', url, str(output), str(work), '--format', 'mp3'],
+            capture_output=True, timeout=180,
+        )
+        report = (work / 'result.txt').read_text(encoding='utf-8').strip()
+        if result.returncode or not report.startswith('OK\n'):
+            assert report.startswith('ERROR\n'), report
+            assert 'No module named' not in report and 'ModuleNotFoundError' not in report, report
+            print(f'[test] Installed {source} LIVE_UNVERIFIED: {report[:550]}')
+            return False
+        prepared = Path(report.splitlines()[1])
+        assert prepared.is_file() and prepared.suffix.lower() == '.mp3'
+        saved = Path(tmp) / 'saved.mp3'
+        subprocess.run([str(exe), '--worker', 'save', str(prepared), str(saved), str(work)],
+                       timeout=60, check=True)
+        assert sha256_file(saved) == sha256_file(prepared)
+        audio = MP3(saved).info
+        assert audio.length > 1 and audio.channels == 2 and audio.bitrate == 320000
+        subprocess.run([str(ffmpeg), '-v', 'error', '-xerror', '-nostdin', '-i', str(saved),
+                        '-map', '0:a:0', '-f', 'null', '-'], timeout=90, check=True)
+        print(f'[test] Installed {source} MP3 SAVED + DECODED: {audio.length:.2f}s {audio.bitrate} bps {saved.stat().st_size} bytes')
+        return True
 
 
 def verify_windows_build(exe: Path, installer: Path) -> None:
@@ -261,7 +293,7 @@ def verify_windows_build(exe: Path, installer: Path) -> None:
 
     # Best-effort live YouTube probe + MP3/MP4 download test via frozen --worker
     print('[test] Testing live YouTube probe & MP4/MP3 via frozen --worker...')
-    yt_url = 'https://www.youtube.com/watch?v=jNQXAC9IVRw'
+    yt_url = 'https://www.youtube.com/watch?v=YE7VzlLtp-4'
     with tempfile.TemporaryDirectory(prefix='win-yt-test-') as tmp:
         pwork = Path(tmp) / 'probe_work'
         pout = Path(tmp) / 'probe.json'
@@ -289,9 +321,19 @@ def verify_windows_build(exe: Path, installer: Path) -> None:
         else:
             print('[test] Live YouTube probe note (possible CI IP gate):', (probe_res.stdout + probe_res.stderr)[:200])
 
+    install_dir = Path(os.environ['LOCALAPPDATA']) / 'Programs' / 'ElBaixador'
+    # Exercise an in-place upgrade from the original public build only on a fresh CI VM.
+    if os.environ.get('GITHUB_ACTIONS') == 'true' and read_version() == '4.7.1':
+        with tempfile.TemporaryDirectory(prefix='win-upgrade-') as tmp:
+            previous = Path(tmp) / '4.7-Setup.exe'
+            download_file('https://github.com/andiefs23/audio-a-mp3/releases/download/v4.7/El-Baixador-4.7-x64-Setup.exe', previous)
+            assert sha256_file(previous) == '5bb3278886a613602b1c46f8225af483c70dcab265cb139981d4d3ee3bdc77c0'
+            subprocess.run([str(previous), '/S'], check=True, timeout=120)
+            assert (install_dir / 'ElBaixador.exe').is_file()
+            print('[test] Installed previous 4.7 for upgrade test')
+
     # Silent NSIS install -> verify installed ElBaixador.exe --self-test & YouTube MP3 conversion -> silent uninstall
     print('[test] Testing silent NSIS install & installed executable...')
-    install_dir = Path(os.environ['LOCALAPPDATA']) / 'Programs' / 'ElBaixador'
     subprocess.run([str(installer), '/S'], check=True, timeout=120)
     installed_exe = install_dir / 'ElBaixador.exe'
     uninstaller = install_dir / 'Desinstalla.exe'
@@ -301,38 +343,11 @@ def verify_windows_build(exe: Path, installer: Path) -> None:
     try:
         _verify_self_test(installed_exe, 'Installed self-test')
 
-        # Installed executable YouTube -> playable MP3 verification
-        print('[test] Testing installed ElBaixador.exe --worker YouTube -> MP3...')
-        with tempfile.TemporaryDirectory(prefix='win-installed-yt-') as tmp:
-            w = Path(tmp) / 'work_mp3'
-            out = Path(tmp) / 'out_mp3'
-            r = subprocess.run(
-                [str(installed_exe), '--worker', 'prepare', yt_url, str(out), str(w), '--format', 'mp3'],
-                capture_output=True, text=True, timeout=120,
-            )
-            rtxt = (w / 'result.txt').read_text(encoding='utf-8').strip() if (w / 'result.txt').is_file() else ''
-            wlog = (w / 'worker.log').read_text(encoding='utf-8', errors='replace')[-1500:] if (w / 'worker.log').is_file() else ''
-            combined = f'{rtxt}\n{wlog}\n{r.stdout}\n{r.stderr}'
-            assert 'No module named' not in combined and 'ModuleNotFoundError' not in combined, (
-                f'Packaging import error in installed worker:\n{combined}'
-            )
-            if r.returncode == 0 and rtxt.startswith('OK\n'):
-                produced = Path(rtxt.splitlines()[1])
-                assert produced.is_file() and produced.stat().st_size > 10_000, f'Invalid MP3: {produced}'
-                ff_check = subprocess.run(
-                    [str(installed_ffmpeg), '-v', 'error', '-i', str(produced), '-f', 'null', '-'],
-                    capture_output=True, text=True, timeout=30, check=True,
-                )
-                assert not ff_check.stderr.strip(), f'MP3 decode errors: {ff_check.stderr}'
-                print(f'[test] Installed YouTube MP3 PLAYABLE OK: {produced.name} ({produced.stat().st_size} bytes)')
-            else:
-                low = combined.lower()
-                ip_gate = any(k in low for k in ('sign in to confirm', 'not a bot', 'too many requests', 'http error 429', 'captcha'))
-                tag = 'RUNNER_IP_GATE' if ip_gate else 'LIVE_UNVERIFIED'
-                print(f'[test] Installed YouTube MP3 {tag}: rc={r.returncode}')
-                print(f'[test] result.txt:\n{rtxt}')
-                if wlog.strip():
-                    print(f'[test] worker.log tail:\n{wlog}')
+        # Both tests use real public media. External platform failures are logged separately.
+        if not _verify_live_mp3(installed_exe, installed_ffmpeg, 'YouTube',
+                                'https://www.youtube.com/watch?v=YE7VzlLtp-4'):
+            _verify_live_mp3(installed_exe, installed_ffmpeg, 'X-NASA',
+                             'https://x.com/NASAPersevere/status/1363937472971907072')
     finally:
         subprocess.run([str(uninstaller), '/S'], check=True, timeout=60)
         time.sleep(2.0)

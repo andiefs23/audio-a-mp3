@@ -54,7 +54,7 @@ jobs:
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: El-Baixador-4.7-x64-Setup
+          name: El-Baixador-Windows-x64-${{ github.sha }}
           path: build/release/El-Baixador-*-x64-Setup.exe
           if-no-files-found: error
           retention-days: 14

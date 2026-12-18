@@ -8,7 +8,6 @@ from __future__ import annotations
 import ctypes
 import json
 import os
-import plistlib
 from pathlib import Path
 import subprocess
 import sys
@@ -27,7 +26,7 @@ def _resolve_root() -> Path:
 
 
 ROOT = _resolve_root()
-APP_VERSION = plistlib.loads((ROOT / 'Info.plist').read_bytes())['CFBundleShortVersionString']
+APP_VERSION = (Path(__file__).resolve().parent / 'VERSION').read_text(encoding='ascii').strip()
 GITHUB_REPO = 'andiefs23/audio-a-mp3'
 
 
