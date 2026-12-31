@@ -5,7 +5,7 @@ Reproducible setup for Apple Silicon macOS 13+:
 - Python 3.13 standalone (astral-sh/python-build-standalone)
 - Pinned Python wheels verified via SHA-256 hashes from DEPENDENCIES.json
 - FFmpeg arm64 binary verified via SHA-256
-- QuickJS-ng CLI binary (qjs) for yt-dlp-ejs
+- QuickJS-ng CLI (qjs) compiled from a pinned Git object for yt-dlp-ejs
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 import re
 import shutil
-import stat
+import runpy
 import subprocess
 import sys
 import tarfile
@@ -32,11 +32,7 @@ BIN_DIR = MACOS_DIR / 'bin'
 CACHE_DIR = ROOT / 'build/deps-cache'
 
 USER_AGENT = 'AudioMp3-MacSetup/1.0'
-FFMPEG_URLS = [
-    'https://www.osxexperts.net/ffmpeg902arm.zip',
-    'https://osxexperts.net/ffmpeg902arm.zip',
-]
-FFMPEG_FALLBACK_URL = 'https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip'
+CHECKS = runpy.run_path(str(Path(__file__).with_name('mac_release_checks.py')))
 
 
 def sha256_file(path: Path) -> str:
@@ -198,149 +194,97 @@ def install_wheels(py_bin: Path, deps: dict) -> None:
     print('[ok] All Python wheels installed and hash-verified')
 
 
+def cached_tool(dest: Path, expected: str, force: bool) -> bool:
+    if dest.parent.is_symlink() or dest.is_symlink():
+        raise ValueError(f'Refusing to overwrite a dependency link: {dest}')
+    if force or not dest.is_file():
+        return False
+    if sha256_file(dest) == expected and os.access(dest, os.X_OK):
+        print(f'[verified] {dest.name} matches the pinned Mac binary')
+        return True
+    print(f'[rebuild] {dest.name} differs from the verified release')
+
+
+def install_verified(candidate: Path, dest: Path, digest: str) -> Path:
+    CHECKS['verify_download'](candidate, digest)
+    candidate.chmod(0o755)
+    candidate.replace(dest)
+    print(f'[ok] Verified {dest.name}')
+    return dest
+
+
 def setup_ffmpeg(deps: dict, force: bool = False) -> Path:
     dest = BIN_DIR / 'ffmpeg'
-    if dest.is_file() and not force:
-        print(f'[skip] FFmpeg already present at {dest}')
+    pin = deps['sha256']['ffmpeg-arm64-before-codesign']
+    if cached_tool(dest, pin, force):
         return dest
-
-    expected_sha = deps['sha256']['ffmpeg-arm64.zip']
-    archive = None
-    last_err = None
-    for url in FFMPEG_URLS:
-        try:
-            archive = download_file(url, CACHE_DIR / 'ffmpeg-arm64.zip', expected_sha)
-            break
-        except Exception as exc:
-            last_err = exc
-            print(f'[warn] Could not fetch {url}: {exc}')
-
-    if archive is None:
-        print(f'[info] Falling back to Martin Riedl static arm64 release ({FFMPEG_FALLBACK_URL})')
-        archive = download_file(FFMPEG_FALLBACK_URL, CACHE_DIR / 'ffmpeg-martin-riedl-arm64.zip', expected_sha256=None)
-
+    archive = download_file(deps['ffmpeg_url'], CACHE_DIR / 'ffmpeg-arm64.zip', deps['sha256']['ffmpeg-arm64.zip'])
     BIN_DIR.mkdir(parents=True, exist_ok=True)
-
-    with zipfile.ZipFile(archive) as zf:
-        members = [m for m in zf.namelist() if Path(m).name == 'ffmpeg' and not m.startswith('__MACOSX')]
-        if not members:
-            raise RuntimeError('ffmpeg binary not found inside ffmpeg-arm64.zip')
-        with zf.open(members[0]) as src, dest.open('wb') as out:
+    with tempfile.TemporaryDirectory(dir=BIN_DIR) as tmp, zipfile.ZipFile(archive) as zf:
+        candidate = Path(tmp) / 'ffmpeg'
+        with zf.open('ffmpeg') as src, candidate.open('wb') as out:
             shutil.copyfileobj(src, out)
-
-    dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    subprocess.run([str(dest), '-version'], stdout=subprocess.DEVNULL, check=True)
-    print(f'[ok] FFmpeg installed at {dest}')
-    return dest
+        return install_verified(candidate, dest, pin)
 
 
-def setup_quickjs(deps: dict, force: bool = False) -> Path:
+def setup_quickjs(deps: dict, force: bool = False, source: Path | None = None) -> Path:
+    """Compile the pinned Git object in isolation. Never run a cached or prebuilt CLI before verification."""
     dest = BIN_DIR / 'qjs'
-    if dest.is_file() and not force:
-        print(f'[skip] QuickJS already present at {dest}')
+    pin = deps['sha256']['qjs-arm64-macos13-before-codesign']
+    if cached_tool(dest, pin, force):
         return dest
-
+    spec = json.loads((DEPS_PATH.parent / 'QuickJS-ng-build.json').read_text(encoding='utf-8'))
+    if spec['sha256'] != pin or spec['minimum_system'] != '13.0':
+        raise ValueError('QuickJS metadata mismatch')
     BIN_DIR.mkdir(parents=True, exist_ok=True)
-    qjs_spec = deps.get('quickjs-ng', '0.18.0')
-    m = re.match(r'^(\d+\.\d+\.\d+)', qjs_spec.strip())
-    version = m.group(1) if m else '0.18.0'
-
-    # First check if quickjs-ng publishes a prebuilt macOS binary for this release
-    try:
-        release = fetch_json(f'https://api.github.com/repos/quickjs-ng/quickjs/releases/tags/v{version}')
-        for asset in release.get('assets', []):
-            name = asset['name'].lower()
-            if 'qjs' in name and ('darwin' in name or 'macos' in name) and not name.endswith('.sha256'):
-                downloaded = download_file(asset['browser_download_url'], CACHE_DIR / asset['name'])
-                if downloaded.suffix == '.zip':
-                    with zipfile.ZipFile(downloaded) as zf:
-                        for member in zf.namelist():
-                            if Path(member).name in ('qjs', 'qjs-darwin', 'qjs-macos'):
-                                with zf.open(member) as src, dest.open('wb') as out:
-                                    shutil.copyfileobj(src, out)
-                                break
-                elif downloaded.name.endswith('.tar.gz') or downloaded.name.endswith('.tgz'):
-                    with tarfile.open(downloaded, 'r:*') as tf:
-                        for member in tf.getmembers():
-                            if Path(member.name).name == 'qjs' and member.isfile():
-                                src = tf.extractfile(member)
-                                if src:
-                                    dest.write_bytes(src.read())
-                                break
-                else:
-                    shutil.copy2(downloaded, dest)
-                if dest.is_file():
-                    dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-                    subprocess.run([str(dest), '-e', '1+1'], check=True)
-                    print(f'[ok] QuickJS-ng {version} (prebuilt) installed at {dest}')
-                    return dest
-    except Exception as exc:
-        print(f'[info] Prebuilt QuickJS not used ({exc}); building from source...')
-
-    # Fallback: download official v{version} source tarball and compile with Apple clang
-    src_url = f'https://github.com/quickjs-ng/quickjs/archive/refs/tags/v{version}.tar.gz'
-    tarball = download_file(src_url, CACHE_DIR / f'quickjs-ng-{version}.tar.gz')
-
-    with tempfile.TemporaryDirectory(prefix='qjs-build-') as tmpdir:
-        extract_tar(tarball, tmpdir)
-        src_dirs = [p for p in Path(tmpdir).iterdir() if p.is_dir()]
-        if not src_dirs:
-            raise RuntimeError('Empty QuickJS source archive')
-        src_dir = src_dirs[0]
-
-        if shutil.which('cmake'):
-            build_dir = src_dir / 'build'
-            subprocess.run([
-                'cmake', '-S', str(src_dir), '-B', str(build_dir),
-                '-DCMAKE_BUILD_TYPE=Release',
-                '-DCMAKE_OSX_ARCHITECTURES=arm64',
-                '-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0',
-                '-DQJS_BUILD_EXAMPLES=OFF',
-            ], check=True)
-            subprocess.run(['cmake', '--build', str(build_dir), '--target', 'qjs', '-j'], check=True)
-            built = build_dir / 'qjs'
-        else:
-            # Direct clang compilation using the C sources in quickjs-ng
-            core_sources = [
-                'cutils.c', 'dtoa.c', 'libregexp.c', 'libunicode.c',
-                'quickjs.c', 'quickjs-libc.c', 'qjs.c',
-            ]
-            # Check if quickjs-amalgam.c exists (newer quickjs-ng releases)
-            if (src_dir / 'quickjs-amalgam.c').is_file():
-                sources = ['quickjs-amalgam.c', 'qjs.c']
-                if (src_dir / 'cli-data.c').is_file():
-                    sources.append('cli-data.c')
-            else:
-                sources = [s for s in core_sources if (src_dir / s).is_file()]
-            built = src_dir / 'qjs'
-            subprocess.run([
-                'clang', '-arch', 'arm64', '-mmacosx-version-min=13.0',
-                '-O2', '-fwrapv', '-DQJS_BUILD_LIBC', '-D_GNU_SOURCE',
-                '-I', str(src_dir),
-                *[str(src_dir / s) for s in sources],
-                '-lm', '-lpthread', '-o', str(built),
-            ], check=True)
-
-        if not built.is_file():
-            raise RuntimeError('QuickJS build did not produce qjs binary')
-        shutil.copy2(built, dest)
-
-    dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    subprocess.run([str(dest), '-e', '1+1'], check=True)
-    print(f'[ok] QuickJS-ng {version} compiled and installed at {dest}')
-    return dest
+    with tempfile.TemporaryDirectory(dir=BIN_DIR) as tmp:
+        work = Path(tmp)
+        git = ['/usr/bin/git', '-c', 'core.hooksPath=/dev/null', '--no-replace-objects']
+        if source is None:
+            source = work / 'official'
+            subprocess.run([*git, 'clone', '--no-checkout', '--depth=1', '--branch', 'v' + spec['version'],
+                            '--', spec['repository'] + '.git', source], check=True, timeout=180)
+        revision = spec['revision']
+        git.extend(['-C', str(source.resolve(strict=True))])
+        actual = subprocess.check_output([*git, 'rev-parse', '--verify', 'HEAD^{commit}'], text=True).strip()
+        if actual != revision:
+            raise ValueError(f'QuickJS source does not match {revision}')
+        # A Git archive excludes changes to the working tree and untracked files.
+        subprocess.run([*git, 'fsck', '--strict', '--no-dangling'], check=True, timeout=60)
+        archive = work / 'source.zip'
+        subprocess.run([*git, 'archive', '--format=zip', '-o', archive, revision], check=True, timeout=30)
+        src = work / 'source'
+        with zipfile.ZipFile(archive) as zf:
+            if zf.comment != revision.encode('ascii'):
+                raise ValueError('Unexpected QuickJS source revision')
+            zf.extractall(src)
+        CHECKS['verify_download'](src / 'LICENSE', deps['sha256']['quickjs-license'])
+        env = dict(PATH='/usr/bin:/bin:/usr/sbin:/sbin', HOME=tmp, TMPDIR=tmp, LANG='en_US.UTF-8',
+                   CLANG_MODULE_CACHE_PATH=tmp)
+        candidate = work / 'qjs'
+        subprocess.run(['/usr/bin/clang', *spec['options'], *spec['source_files'], '-lm', '-o', candidate],
+                       cwd=src, env=env, check=True, timeout=180)
+        CHECKS['verify_download'](candidate, pin)
+        version = subprocess.check_output([candidate, '--version'], text=True, timeout=10).strip()
+        if version != spec['version']:
+            raise ValueError('QuickJS version mismatch')
+        return install_verified(candidate, dest, pin)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description='Setup macOS development runtime and binaries.')
     parser.add_argument('--force', action='store_true', help='Re-extract/rebuild even if already present')
+    parser.add_argument('--quickjs-source', type=Path, help='Use the pinned QuickJS Git revision from an offline checkout')
     args = parser.parse_args()
+    if RUNTIME_DIR.is_symlink() or BIN_DIR.is_symlink():
+        raise ValueError('Run dependency setup in a clean checkout, not a linked directory')
 
     deps = json.loads(DEPS_PATH.read_text(encoding='utf-8'))
     py_bin = setup_python_runtime(deps, force=args.force)
     install_wheels(py_bin, deps)
     setup_ffmpeg(deps, force=args.force)
-    setup_quickjs(deps, force=args.force)
+    setup_quickjs(deps, force=args.force, source=args.quickjs_source)
+    CHECKS['require_inputs'](MACOS_DIR)
     print('\nDone! macos/runtime and macos/bin are ready.')
     return 0
 

@@ -25,10 +25,8 @@ class Blob(ctypes.Structure):
 
 
 def session_path() -> Path:
-    base = os.environ.get('LOCALAPPDATA')
-    if not base:
-        raise ValueError('No s’ha pogut accedir a la carpeta privada de l’usuari de Windows.')
-    return Path(base) / 'AudioWhatsAppMp3' / 'InstagramSession.dat'
+    from session_state import windows_session_path
+    return windows_session_path()
 
 
 def protect(data: bytes, decrypt=False) -> bytes:
@@ -72,7 +70,7 @@ def save_session(cookies, user_agent='', browser='edge') -> None:
     os.replace(temporary, path)
 
 
-def session_cookiefile(work: Path) -> str | None:
+def session_cookiefile(work: Path) -> tuple[str, str] | None:
     path = session_path()
     if not path.is_file():
         return None
@@ -98,7 +96,8 @@ def session_cookiefile(work: Path) -> str | None:
     if not any(c.name == 'sessionid' for c in jar):
         return None
     jar.save(ignore_discard=True, ignore_expires=False)
-    return str(work / 'session.txt')
+    agent = saved.get('user_agent', '') if isinstance(saved, dict) else ''
+    return str(work / 'session.txt'), agent if isinstance(agent,str) else ''
 
 
 def preferences_path() -> Path:
@@ -128,13 +127,6 @@ def profile_path(choice: str) -> Path:
 def has_browser_session() -> bool:
     return session_path().is_file() and profile_path(preferred_browser()).is_dir()
 
-
-def saved_user_agent() -> str:
-    try:
-        saved = json.loads(protect(session_path().read_bytes(), decrypt=True))
-        return saved.get('user_agent', '') if isinstance(saved, dict) else ''
-    except (OSError, ValueError, TypeError):
-        return ''
 
 
 def disconnect() -> None:

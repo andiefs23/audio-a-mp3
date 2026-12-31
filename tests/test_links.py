@@ -182,6 +182,38 @@ class Links(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_fast_download_verifies_offsets_before_writing(self):
+        from unittest.mock import MagicMock
+        url = 'https://video.example.invalid/media.mp4?token=SECRET'
+        for content_range, payload in [('bytes 3-5/6',b'abc'),('bytes 0-2/9',b'abc'),
+                                       ('',b'abc'), ('bytes 0-2/6',b'abcd')]:
+            with self.subTest(content_range=content_range),tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                response = MagicMock(status_code=206,headers={'Content-Range':content_range})
+                response.__enter__.return_value = response
+                response.iter_content.return_value = [payload]
+                with patch('requests.Session.get',return_value=response) as get:
+                    self.assertFalse(D.fast_download_stream(url,{},root/'out',6,root,workers=1,chunk_size=3))
+                self.assertFalse((root/'out').exists())
+                get.assert_called_once()
+
+    def test_fast_download_no_retry_or_downgrade_on_denial(self):
+        from unittest.mock import MagicMock
+        import requests
+        url = 'https://video.example.invalid/media.mp4?token=SECRET'
+        for code, mime, error in [(403,'text/html',requests.HTTPError),(429,'text/html',requests.HTTPError),
+                                   (200,'text/html',D.UnexpectedMediaResponse),(200,'application/json',D.UnexpectedMediaResponse)]:
+            with self.subTest(code=code,mime=mime),tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                response = MagicMock(status_code=code, headers={'Content-Type':mime})
+                response.__enter__.return_value = response
+                response.iter_content.return_value = [b'abc']
+                with patch('requests.Session.get',return_value=response) as get, self.assertRaises(error) as caught:
+                    D.fast_download_stream(url,{},root/'out',3,root,workers=1,chunk_size=3)
+                self.assertFalse((root/'out').exists())
+                self.assertNotIn('SECRET', str(caught.exception))
+                get.assert_called_once()
+
     def test_local_files_conversion_and_apfs_publish(self):
         ffmpeg = ROOT / 'macos/bin' / ('ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
         if not ffmpeg.is_file():
@@ -266,6 +298,8 @@ class Links(unittest.TestCase):
             tone = base / 'tone.wav'
             subprocess.run([str(ffmpeg), '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', str(tone)], check=True)
             class Extractor:
+                urlopen = None  # The fixture returns a finished local file.
+                def add_progress_hook(self, hook): pass
                 def __init__(self, opts): self.opts = opts
                 def __enter__(self): return self
                 def __exit__(self, *args): pass
@@ -309,6 +343,8 @@ class Links(unittest.TestCase):
             ], check=True)
             seen_formats = []
             class Extractor:
+                urlopen = None  # The fixture returns a finished local file.
+                def add_progress_hook(self, hook): pass
                 def __init__(self, opts):
                     self.opts = opts
                     seen_formats.append(opts.get('format'))

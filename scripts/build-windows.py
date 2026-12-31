@@ -40,78 +40,154 @@ def download_file(url: str, dest: Path) -> None:
         shutil.copyfileobj(resp, out)
 
 
+FFMPEG_VERSION = '9.1-essentials_build-www.gyan.dev'
+FFMPEG_URL = 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip'
+FFMPEG_ARCHIVE = 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe'
+FFMPEG_ZIP_SHA256 = 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd'
+FFMPEG_EXE_SHA256 = 'ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07'
+FFMPEG_SIZE = 110_590_976
+
+
+def verify_ffmpeg(path: Path) -> None:
+    if (path.is_symlink() or not path.is_file() or path.stat().st_size != FFMPEG_SIZE
+            or sha256_file(path) != FFMPEG_EXE_SHA256):
+        raise RuntimeError(f'FFmpeg {FFMPEG_VERSION} for Windows x64 does not match the pinned release')
+
+
+def prepare_ffmpeg(archive: Path, dest: Path) -> None:
+    if archive.is_symlink() or sha256_file(archive) != FFMPEG_ZIP_SHA256:
+        raise RuntimeError('FFmpeg ZIP does not match the pinned release')
+    with zipfile.ZipFile(archive) as zf:
+        if zf.getinfo(FFMPEG_ARCHIVE).file_size != FFMPEG_SIZE:
+            raise RuntimeError('Unexpected FFmpeg executable size')
+        with zf.open(FFMPEG_ARCHIVE) as src, dest.open('xb') as dst:
+            shutil.copyfileobj(src, dst)
+    verify_ffmpeg(dest)
+
+
 def ensure_ffmpeg() -> Path:
     target = WIN_BIN / 'ffmpeg.exe'
-    if target.is_file() and target.stat().st_size > 10_000_000:
-        print(f'[deps] Using cached {target}')
-        return target
     WIN_BIN.mkdir(parents=True, exist_ok=True)
-    urls = [
-        'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
-        'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip',
-    ]
-    with tempfile.TemporaryDirectory(prefix='ffmpeg-win-') as tmp:
-        zip_path = Path(tmp) / 'ffmpeg.zip'
-        last_err = None
-        for url in urls:
-            try:
-                print(f'[deps] Downloading FFmpeg x64 from {url}...')
-                download_file(url, zip_path)
-                with zipfile.ZipFile(zip_path) as zf:
-                    member = next((m for m in zf.namelist() if m.lower().endswith('/bin/ffmpeg.exe') or m.lower() == 'ffmpeg.exe'), None)
-                    if not member:
-                        raise RuntimeError('ffmpeg.exe not found inside archive')
-                    with zf.open(member) as src, target.open('wb') as dst:
-                        shutil.copyfileobj(src, dst)
-                break
-            except Exception as exc:
-                last_err = exc
-                print(f'[deps] FFmpeg download attempt failed: {exc}')
-        else:
-            raise RuntimeError(f'Could not download Windows FFmpeg: {last_err}')
-    res = subprocess.run([str(target), '-version'], capture_output=True, text=True, check=True)
-    print('[deps] FFmpeg:', res.stdout.splitlines()[0])
+    if not target.exists() and not target.is_symlink():
+        with tempfile.TemporaryDirectory(dir=WIN_BIN, prefix='ffmpeg-win-') as tmp:
+            archive = Path(tmp) / 'ffmpeg.zip'
+            candidate = Path(tmp) / 'ffmpeg.exe'
+            print(f'[deps] Downloading FFmpeg x64 from {FFMPEG_URL}...')
+            download_file(FFMPEG_URL, archive)
+            prepare_ffmpeg(archive, candidate)
+            candidate.replace(target)
+    verify_ffmpeg(target)
+    res = subprocess.run([str(target), '-version'], capture_output=True, text=True, check=True, timeout=20)
+    lines = res.stdout.splitlines()
+    if not lines or not lines[0].startswith(f'ffmpeg version {FFMPEG_VERSION} '):
+        raise RuntimeError('Unexpected FFmpeg version')
+    print('[deps] FFmpeg:', lines[0])
     return target
+
+
+# Keep the verified Windows runtime reproducible even when the shared
+# runner's anonymous GitHub release API allowance is exhausted.
+QJS_VERSION = '0.19.0'
+QJS_URL = f'https://github.com/quickjs-ng/quickjs/releases/download/v{QJS_VERSION}/qjs-windows-x86_64.exe'
+QJS_SIZE = 1_979_896
+QJS_SHA256 = 'b1315b129faab4fd7fa466946289f33446917476e86cbb5ad523124318e6628c'
+
+
+def verify_qjs(path: Path) -> None:
+    if (path.is_symlink() or not path.is_file() or path.stat().st_size != QJS_SIZE
+            or sha256_file(path) != QJS_SHA256):
+        raise RuntimeError(f'QuickJS {QJS_VERSION} for Windows x64 does not match the pinned release')
 
 
 def ensure_qjs() -> Path:
     target = WIN_BIN / 'qjs.exe'
-    if target.is_file() and target.stat().st_size > 200_000:
-        print(f'[deps] Using cached {target}')
-        return target
     WIN_BIN.mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(
-        'https://api.github.com/repos/quickjs-ng/quickjs/releases/latest',
-        headers={'User-Agent': USER_AGENT, 'Accept': 'application/vnd.github+json'},
-    )
-    release = json.loads(urllib.request.urlopen(req, timeout=30).read().decode('utf-8'))
-    assets = release.get('assets') or []
-    chosen = None
-    for asset in assets:
-        name = str(asset.get('name') or '').lower()
-        if 'win' in name and ('x86_64' in name or 'x64' in name or 'amd64' in name) and (name.endswith('.exe') or name.endswith('.zip')):
-            chosen = asset
-            break
-    if not chosen:
-        raise RuntimeError(f'No Windows x64 QuickJS asset found in {[a.get("name") for a in assets]}')
-    url = chosen['browser_download_url']
-    name = chosen['name'].lower()
-    print(f'[deps] Downloading QuickJS x64 from {url}...')
-    with tempfile.TemporaryDirectory(prefix='qjs-win-') as tmp:
-        dl = Path(tmp) / chosen['name']
-        download_file(url, dl)
-        if name.endswith('.exe'):
-            shutil.copyfile(dl, target)
-        else:
-            with zipfile.ZipFile(dl) as zf:
-                member = next((m for m in zf.namelist() if m.lower().endswith('qjs.exe')), None)
-                if not member:
-                    raise RuntimeError('qjs.exe not found inside QuickJS archive')
-                with zf.open(member) as src, target.open('wb') as dst:
-                    shutil.copyfileobj(src, dst)
+    if not target.exists() and not target.is_symlink():
+        # Never leave a partial or unverified executable in the cache.
+        print(f'[deps] Downloading QuickJS x64 from {QJS_URL}...')
+        with tempfile.TemporaryDirectory(dir=WIN_BIN, prefix='qjs-win-') as tmp:
+            candidate = Path(tmp) / 'qjs.download'
+            download_file(QJS_URL, candidate)
+            verify_qjs(candidate)
+            candidate.replace(target)
+    verify_qjs(target)
+    print(f'[deps] Verified QuickJS Windows x64 SHA-256: {QJS_SHA256}')
     res = subprocess.run([str(target), '--version'], capture_output=True, text=True, check=True)
-    print('[deps] QuickJS:', (res.stdout or res.stderr).strip().splitlines()[0])
+    reported = (res.stdout or res.stderr).strip().splitlines()
+    if not reported or reported[0] != QJS_VERSION:
+        raise RuntimeError('Unexpected QuickJS version')
+    print('[deps] QuickJS:', reported[0])
     return target
+
+
+LICENSE_SOURCES = {
+    'QuickJS-LICENSE.txt': (WIN_NETWORK / 'licenses/QuickJS-LICENSE.txt',
+                            '96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171'),
+    'FFmpeg-GPLv3.txt': (MACOS_DIR / 'licenses/FFmpeg-GPLv3.txt',
+                         '8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903'),
+}
+
+
+def windows_notices(*, python_version=None, packages=None) -> dict[str, bytes]:
+    """Describe the Windows binaries and embedded engine, independent of the Mac toolchain."""
+    from importlib.metadata import version
+    if packages is None:
+        packages = {name: version(name) for name in ('yt-dlp', 'yt-dlp-ejs', 'pywebview')}
+    if python_version is None:
+        python_version = '.'.join(map(str, sys.version_info[:3]))
+    installed = {
+        'platform': 'Windows x64', 'bundle_version': read_version(),
+        'python': python_version, 'packages': packages,
+        'ffmpeg': FFMPEG_VERSION, 'quickjs-ng': QJS_VERSION,
+        'sha256': {'ffmpeg.exe': FFMPEG_EXE_SHA256, 'qjs.exe': QJS_SHA256},
+        'downloads': {'ffmpeg.exe': FFMPEG_URL, 'qjs.exe': QJS_URL},
+    }
+    text = (
+        f"El Baixador {read_version()} per a Windows x64\n\n"
+        f"FFmpeg {FFMPEG_VERSION}\nLlicència GNU GPL v3. Vegeu FFmpeg-GPLv3.txt.\n"
+        "https://www.gyan.dev/ffmpeg/builds/\nhttps://ffmpeg.org/releases/ffmpeg-9.1.tar.xz\n\n"
+        f"QuickJS-ng {QJS_VERSION}\nLlicència MIT. Vegeu QuickJS-LICENSE.txt.\n"
+        f"https://github.com/quickjs-ng/quickjs/tree/v{QJS_VERSION}\n\n"
+        f"Python {installed['python']}\nhttps://docs.python.org/3/license.html\n\n"
+        f"yt-dlp {packages['yt-dlp']}\nhttps://github.com/yt-dlp/yt-dlp\n"
+        f"yt-dlp-ejs {packages['yt-dlp-ejs']}\nhttps://github.com/yt-dlp/ejs\n"
+        f"pywebview {packages['pywebview']}\nhttps://github.com/r0x0r/pywebview\n\n"
+        "DEPENDENCIES.json recull les versions i les empremtes de les eines incloses.\n"
+    )
+    files = {'DEPENDENCIES.json': (json.dumps(installed, indent=2) + '\n').encode('utf-8'),
+             'THIRD-PARTY.txt': text.encode('utf-8')}
+    for name, (path, expected) in LICENSE_SOURCES.items():
+        data = path.read_bytes().replace(b'\r\n', b'\n')
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise RuntimeError(f'Unexpected license file: {name}')
+        files[name] = data
+    return files
+
+
+def stage_licenses(dest: Path) -> None:
+    files = windows_notices()
+    dest.mkdir(parents=True, exist_ok=False)
+    for name, data in files.items():
+        (dest / name).write_bytes(data)
+
+
+def verify_payload(exe: Path, *, python_version=None, packages=None) -> None:
+    root = exe.parent / '_internal'
+    verify_ffmpeg(root / 'bin/ffmpeg.exe')
+    verify_qjs(root / 'bin/qjs.exe')
+    notices = windows_notices(python_version=python_version, packages=packages)
+    directory = root / 'licenses'
+    if (directory.is_symlink() or directory.is_junction() or not directory.is_dir()
+            or {item.name for item in directory.iterdir()} != set(notices)):
+        raise RuntimeError('Unexpected Windows package notice inventory')
+    for name, expected in notices.items():
+        item = directory / name
+        if item.is_symlink() or not item.is_file() or item.read_bytes() != expected:
+            raise RuntimeError(f'Invalid Windows package notice: {name}')
+    adapter = (root / 'network/WindowsNetwork.py').read_text(encoding='utf-8')
+    if adapter != (WIN_NETWORK / 'WindowsNetwork.py').read_text(encoding='utf-8'):
+        raise RuntimeError('Unexpected Windows network adapter')
+    print('[verified] Windows runtime digests, notices and network adapter')
 
 
 def syntax_check() -> None:
@@ -119,8 +195,11 @@ def syntax_check() -> None:
     files = [
         WIN_DIR / 'app_win.py',
         WIN_DIR / 'auto_update.py',
+        WIN_DIR / 'update_transport.py',
         MACOS_DIR / 'app_settings.py',
         MACOS_DIR / 'core.py',
+        MACOS_DIR / 'youtube_check.py',
+        MACOS_DIR / 'youtube_formats.py',
         MACOS_DIR / 'worker.py',
         MACOS_DIR / 'platforms.py',
         MACOS_DIR / 'updater.py',
@@ -129,19 +208,34 @@ def syntax_check() -> None:
         MACOS_DIR / 'bootstrap.py',
         MACOS_DIR / 'network' / 'Download.py',
         MACOS_DIR / 'network' / 'SpotifyMatch.py',
-        MACOS_DIR / 'network' / 'BrowserLogin.py',
+        WIN_NETWORK / 'BrowserLogin.py',
         MACOS_DIR / 'network' / 'BrowserMedia.py',
         WIN_NETWORK / 'WindowsNetwork.py',
     ]
     subprocess.run([sys.executable, '-m', 'py_compile', *[str(f) for f in files]], check=True)
 
 
+def stage_network(target: Path) -> None:
+    # The legacy payload also contains an older Download.py. Pick one source
+    # per module, identical for PyInstaller imports and runtime data files.
+    target.mkdir(parents=True, exist_ok=True)
+    for name in ('Download', 'SpotifyMatch', 'BrowserMedia', 'BrowserLogin', 'WindowsNetwork'):
+        source = WIN_NETWORK if name in ('BrowserLogin', 'WindowsNetwork') else MACOS_DIR / 'network'
+        shutil.copyfile(source / f'{name}.py', target / f'{name}.py')
+
+
 def run_pyinstaller(ffmpeg: Path, qjs: Path) -> Path:
+    verify_ffmpeg(ffmpeg)
+    verify_qjs(qjs)
     print('[build] Running PyInstaller...')
     if BUILD_DIR.exists():
         shutil.rmtree(BUILD_DIR)
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
 
+    licenses = BUILD_DIR / 'licenses'
+    stage_licenses(licenses)
+    network = BUILD_DIR / 'network'
+    stage_network(network)
     sep = ';' if os.name == 'nt' else ':'
     cmd = [
         sys.executable, '-m', 'PyInstaller',
@@ -155,13 +249,12 @@ def run_pyinstaller(ffmpeg: Path, qjs: Path) -> Path:
         '--workpath', str(BUILD_DIR / 'work'),
         '--specpath', str(BUILD_DIR),
         '--paths', str(MACOS_DIR),
-        '--paths', str(MACOS_DIR / 'network'),
-        '--paths', str(WIN_NETWORK),
+        '--paths', str(network),
         '--paths', str(WIN_DIR),
         '--add-data', f'{WIN_DIR / "VERSION"}{sep}.',
         '--add-data', f'{MACOS_DIR / "ui"}{sep}ui',
-        '--add-data', f'{MACOS_DIR / "network"}{sep}network',
-        '--add-data', f'{MACOS_DIR / "licenses"}{sep}licenses',
+        '--add-data', f'{network}{sep}network',
+        '--add-data', f'{licenses}{sep}licenses',
         '--add-data', f'{WIN_DIR / "payload" / "App.ico"}{sep}.',
         '--add-data', f'{ffmpeg}{sep}bin',
         '--add-data', f'{qjs}{sep}bin',
@@ -170,11 +263,14 @@ def run_pyinstaller(ffmpeg: Path, qjs: Path) -> Path:
         '--collect-all', 'webview',
         '--collect-all', 'certifi',
         '--hidden-import', 'core',
+        '--hidden-import', 'youtube_check',
+        '--hidden-import', 'youtube_formats',
         '--hidden-import', 'platforms',
         '--hidden-import', 'app_settings',
         '--hidden-import', 'updater',
         '--hidden-import', 'release_asset',
         '--hidden-import', 'auto_update',
+        '--hidden-import', 'update_transport',
         '--hidden-import', 'session_state',
         '--hidden-import', 'bootstrap',
         '--hidden-import', 'Download',
@@ -193,6 +289,7 @@ def run_pyinstaller(ffmpeg: Path, qjs: Path) -> Path:
     exe = DIST_DIR / 'ElBaixador.exe'
     if not exe.is_file():
         raise RuntimeError(f'PyInstaller did not produce {exe}')
+    verify_payload(exe)
     print(f'[ok] Built {exe}')
     return exe
 
@@ -244,39 +341,11 @@ def _verify_self_test(exe: Path, label: str) -> dict:
         data = json.loads(res_file.read_text(encoding='utf-8'))
         assert data.get('version') == read_version(), f'{label}: unexpected version: {data}'
         assert data.get('ok') is True, f'{label}: unexpected self-test payload: {data}'
+        verify_payload(exe)
         assert data.get('windows_network_loaded') is True, f'{label}: WindowsNetwork not loaded: {data}'
         assert data.get('windows_network'), f'{label}: WindowsNetwork diagnostic empty: {data}'
         print(f'[test] {label}: {json.dumps(data, ensure_ascii=False)}')
         return data
-
-
-def _verify_live_mp3(exe: Path, ffmpeg: Path, source: str, url: str) -> bool:
-    from mutagen.mp3 import MP3
-    with tempfile.TemporaryDirectory(prefix='win-live-') as tmp:
-        work = Path(tmp) / 'work'
-        output = Path(tmp) / 'ready'
-        result = subprocess.run(
-            [str(exe), '--worker', 'prepare', url, str(output), str(work), '--format', 'mp3'],
-            capture_output=True, timeout=180,
-        )
-        report = (work / 'result.txt').read_text(encoding='utf-8').strip()
-        if result.returncode or not report.startswith('OK\n'):
-            assert report.startswith('ERROR\n'), report
-            assert 'No module named' not in report and 'ModuleNotFoundError' not in report, report
-            print(f'[test] Installed {source} LIVE_UNVERIFIED: {report[:550]}')
-            return False
-        prepared = Path(report.splitlines()[1])
-        assert prepared.is_file() and prepared.suffix.lower() == '.mp3'
-        saved = Path(tmp) / 'saved.mp3'
-        subprocess.run([str(exe), '--worker', 'save', str(prepared), str(saved), str(work)],
-                       timeout=60, check=True)
-        assert sha256_file(saved) == sha256_file(prepared)
-        audio = MP3(saved).info
-        assert audio.length > 1 and audio.channels == 2 and audio.bitrate == 320000
-        subprocess.run([str(ffmpeg), '-v', 'error', '-xerror', '-nostdin', '-i', str(saved),
-                        '-map', '0:a:0', '-f', 'null', '-'], timeout=90, check=True)
-        print(f'[test] Installed {source} MP3 SAVED + DECODED: {audio.length:.2f}s {audio.bitrate} bps {saved.stat().st_size} bytes')
-        return True
 
 
 def verify_windows_build(exe: Path, installer: Path) -> None:
@@ -296,66 +365,28 @@ def verify_windows_build(exe: Path, installer: Path) -> None:
         assert result_txt.startswith('OK\n'), f'Unexpected result.txt: {result_txt}'
     print('[test] Frozen --worker save OK')
 
-    # Best-effort live YouTube probe + MP3/MP4 download test via frozen --worker
-    print('[test] Testing live YouTube probe & MP4/MP3 via frozen --worker...')
-    yt_url = 'https://www.youtube.com/watch?v=YE7VzlLtp-4'
-    with tempfile.TemporaryDirectory(prefix='win-yt-test-') as tmp:
-        pwork = Path(tmp) / 'probe_work'
-        pout = Path(tmp) / 'probe.json'
-        probe_res = subprocess.run(
-            [str(exe), '--worker', 'probe', yt_url, str(pout), str(pwork)],
-            capture_output=True, text=True, timeout=60,
-        )
-        if probe_res.returncode == 0 and pout.is_file():
-            pdata = json.loads(pout.read_text(encoding='utf-8'))
-            print('[test] Live YouTube probe OK:', pdata.get('qualities'))
-            for fmt in ('mp3', 'mp4'):
-                w = Path(tmp) / f'work_{fmt}'
-                out = Path(tmp) / f'out_{fmt}'
-                r = subprocess.run(
-                    [str(exe), '--worker', 'prepare', yt_url, str(out), str(w), '--format', fmt, '--quality', '360'],
-                    capture_output=True, text=True, timeout=120,
-                )
-                rtxt = (w / 'result.txt').read_text(encoding='utf-8').strip() if (w / 'result.txt').is_file() else ''
-                if r.returncode == 0 and rtxt.startswith('OK\n'):
-                    produced = Path(rtxt.splitlines()[1])
-                    assert produced.is_file() and produced.stat().st_size > 10_000
-                    print(f'[test] Live YouTube {fmt.upper()} OK: {produced.name} ({produced.stat().st_size} bytes)')
-                else:
-                    print(f'[test] Live YouTube {fmt.upper()} note (possible CI IP gate): {rtxt[:200]}')
-        else:
-            print('[test] Live YouTube probe note (possible CI IP gate):', (probe_res.stdout + probe_res.stderr)[:200])
-
+    # Never install over an existing user's application. Use only a disposable hosted VM.
+    if (os.name != 'nt' or os.environ.get('GITHUB_ACTIONS') != 'true'
+            or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'
+            or os.environ.get('RUNNER_OS') != 'Windows'):
+        return
     install_dir = Path(os.environ['LOCALAPPDATA']) / 'Programs' / 'ElBaixador'
-    # Exercise an in-place upgrade from the original public build only on a fresh CI VM.
-    if os.environ.get('GITHUB_ACTIONS') == 'true' and read_version() == '4.8.0':
-        with tempfile.TemporaryDirectory(prefix='win-upgrade-') as tmp:
-            previous = Path(tmp) / '4.7-Setup.exe'
-            download_file('https://github.com/andiefs23/audio-a-mp3/releases/download/v4.7/El-Baixador-4.7-x64-Setup.exe', previous)
-            assert sha256_file(previous) == '5bb3278886a613602b1c46f8225af483c70dcab265cb139981d4d3ee3bdc77c0'
-            subprocess.run([str(previous), '/S'], check=True, timeout=120)
-            assert (install_dir / 'ElBaixador.exe').is_file()
-            print('[test] Installed previous 4.7 for upgrade test')
-
     installed_exe = install_dir / 'ElBaixador.exe'
-    if os.environ.get('GITHUB_ACTIONS') == 'true':
-        subprocess.run([sys.executable, str(ROOT / 'tests' / 'windows_upgrade.py'),
-                        str(installer), str(installed_exe)], check=True, timeout=260)
-        _verify_self_test(installed_exe, 'After automatic restart')
-    print('[test] Testing silent NSIS install & installed executable...')
-    subprocess.run([str(installer), '/S'], check=True, timeout=120)
+    subprocess.run([sys.executable, str(ROOT / 'tests' / 'windows_upgrade.py'),
+                    str(installer), str(installed_exe)], check=True, timeout=700)
+    _verify_self_test(installed_exe, 'After automatic restart')
+    sys.path.insert(0, str(ROOT / 'tests'))
+    from windows_reinstall import exercise_reinstall
+    exercise_reinstall(installer, installed_exe)
     uninstaller = install_dir / 'Desinstalla.exe'
-    installed_ffmpeg = install_dir / '_internal' / 'bin' / 'ffmpeg.exe'
     assert installed_exe.is_file(), f'Installed exe missing: {installed_exe}'
     assert uninstaller.is_file(), f'Uninstaller missing: {uninstaller}'
     try:
         _verify_self_test(installed_exe, 'Installed self-test')
 
-        # Both tests use real public media. External platform failures are logged separately.
-        if not _verify_live_mp3(installed_exe, installed_ffmpeg, 'YouTube',
-                                'https://www.youtube.com/watch?v=YE7VzlLtp-4'):
-            _verify_live_mp3(installed_exe, installed_ffmpeg, 'X-NASA',
-                             'https://x.com/NASAPersevere/status/1363937472971907072')
+        assert sha256_file(exe) == sha256_file(installed_exe)
+        from verify_engine_upgrade import exercise_installed_engine
+        exercise_installed_engine([str(installed_exe), '--smoke-engine'], [str(installed_exe), '--worker'])
     finally:
         subprocess.run([str(uninstaller), '/S'], check=True, timeout=60)
         time.sleep(2.0)

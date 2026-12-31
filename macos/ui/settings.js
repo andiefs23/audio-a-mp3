@@ -5,6 +5,17 @@
   const next = $('continue');
   const state = $('settings-state');
   const notice = $('settings-notice');
+  let sending = false;
+  let submitted = '';
+  let unseen = false;
+  function setSending(value) {
+    sending = value;
+    if (!value) submitted = '';
+    message.readOnly = value;
+    next.disabled = value || !native || !message.value.trim();
+    next.textContent = value ? 'Enviant…' : 'Envia el suggeriment';
+    next.setAttribute('aria-busy', String(value));
+  }
   const transfer = $('app-update');
   transfer.addEventListener('cancel', event => event.preventDefault());
   window.updateProgress = percent => {
@@ -32,7 +43,7 @@
         checking: 'Comprovant la versió…',
         current: 'Estàs al dia',
         available: 'Versió ' + data.latest + ' disponible',
-        offline: 'Sense connexió amb GitHub',
+        offline: 'Sense connexió',
         unknown: 'No s’ha pogut verificar la versió',
         preview: 'Obre l’app per comprovar la versió'
       };
@@ -42,18 +53,26 @@
       $('settings-retry').hidden = !['offline', 'unknown'].includes(data.state);
     }
     if (data.notice) {
+      if (data.notice === 'sent' && sending && message.value === submitted) message.value = '';
+      unseen = !panel.open;
+      if (['sent','unsent','limited','empty','shorten'].includes(data.notice)) setSending(false);
+      notice.dataset.result = data.notice;
       notice.textContent = ({
         failed: 'No s’ha pogut obrir el navegador. Torna-ho a provar.',
         shorten: 'Escurça una mica el missatge.',
-        draft: 'Revisa l’esborrany a GitHub. Encara no s’ha publicat.',
+        empty: 'Escriu un missatge.',
+        sent: 'Gràcies! Hem enviat el suggeriment.',
+        limited: 'Espera un minut abans de tornar-ho a provar.',
+        unsent: 'No s’ha pogut confirmar l’enviament. Hem conservat el text.',
         download: 'S’ha obert la descàrrega al navegador.'
       })[data.notice] || '';
-      next.disabled = !native || !message.value.trim();
+      next.disabled = sending || !native || !message.value.trim();
     }
   };
   $('settings-open').onclick = () => {
-    notice.textContent = '';
-    next.disabled = !native || !message.value.trim();
+    if (!sending && !unseen) notice.textContent = '';
+    unseen = false;
+    next.disabled = sending || !native || !message.value.trim();
     panel.showModal();
     check();
   };
@@ -63,12 +82,18 @@
   $('settings-update').onclick = () => send('settingsDownload');
   message.oninput = () => {
     notice.textContent = '';
-    next.disabled = !native || !message.value.trim();
+    next.disabled = sending || !native || !message.value.trim();
   };
   next.onclick = () => {
-    if (!native || !message.value.trim()) return;
-    next.disabled = true;
-    send('settingsSuggest', {message:message.value.trim()});
+    if (sending || !native || !message.value.trim()) return;
+    notice.textContent = '';
+    submitted = message.value;
+    setSending(true);
+    try {
+      send('settingsSuggest', {message:submitted.trim()});
+    } catch {
+      window.settingsChanged({notice:'unsent'});
+    }
   };
   window.addEventListener('pywebviewready', () => {
     if (panel.open) { message.oninput(); check(); }

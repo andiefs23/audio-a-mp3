@@ -118,7 +118,7 @@ class WinHTTP:
         try:
             # 4 = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: system/per-user PAC,
             # proxy failover and authentication are handled by Windows itself.
-            session = self.check(self.dll.WinHttpOpen('AudioWhatsAppMp3/3.2', 4, None, None, 0), 'WinHttpOpen')
+            session = self.check(self.dll.WinHttpOpen('ElBaixador/4.9', 4, None, None, 0), 'WinHttpOpen')
             handles.append(session)
             milliseconds = max(1000, int(timeout * 1000))
             self.check(self.dll.WinHttpSetTimeouts(session, milliseconds, milliseconds, milliseconds, milliseconds), 'WinHttpSetTimeouts')

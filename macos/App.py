@@ -24,8 +24,8 @@ import WebKit as W
 from app_settings import Settings
 import release_asset
 from updater import APP_SUPPORT
-from core import Row, LocalFiles, QualityProbe, parse_row_index
-from platforms import platform_index
+from core import Row, LocalFiles, QualityProbe, SaveFolder, parse_row_index
+from platforms import media_url, platform_index
 from session_state import connected as session_connected
 
 CONTROLLER = None
@@ -110,6 +110,9 @@ class Controller(NSObject):
     @objc.python_method
     def setup(self):
         self.files = LocalFiles(ROOT / 'bin/ffmpeg')
+        self.save_folder = SaveFolder()
+        from youtube_check import Check
+        self.youtube = Check(ROOT)
         self.rows = [Row(ROOT, i) for i in range(5)]
         self.probe = QualityProbe(ROOT)
         self.instagram = None
@@ -141,6 +144,7 @@ class Controller(NSObject):
         menu.addItem_(app_item)
         app_menu = A.NSMenu.alloc().initWithTitle_('El Baixador')
         app_menu.addItemWithTitle_action_keyEquivalent_('Quant a El Baixador', 'showAbout:', '')
+        app_menu.addItemWithTitle_action_keyEquivalent_('Prova YouTube…', 'checkYouTube:', '')
         app_menu.addItemWithTitle_action_keyEquivalent_('Comprova actualitzacions…', 'checkUpdates:', '')
         app_menu.addItemWithTitle_action_keyEquivalent_('Mostra la finestra', 'showMainWindow:', '0')
         app_menu.addItem_(A.NSMenuItem.separatorItem())
@@ -214,13 +218,31 @@ class Controller(NSObject):
     def showAbout_(self, sender):
         from updater import installed_engine_versions
         eng = installed_engine_versions()
+        try:
+            revision = (ROOT / 'BUILD.txt').read_text(encoding='ascii').strip()[:12]
+        except OSError:
+            revision = ''
         self.alert(
             'El Baixador (Apple Silicon)',
-            f'Versió {self.app_version} (motor yt-dlp {eng.get("yt-dlp", "?")}, {eng.get("source", "integrat")}).\nÀudios a MP3 i vídeos a MP4 per a YouTube, X, Instagram, TikTok i Spotify.',
+            f'Versió {self.app_version}' + (f' ({revision})' if revision else '') + f'\nMotor yt-dlp {eng.get("yt-dlp", "?")} ({eng.get("source", "integrat")})',
         )
 
     def checkUpdates_(self, sender):
         self.start_update_check(silent=False)
+
+    def checkYouTube_(self, sender):
+        from youtube_check import PROMPT, MESSAGES
+        if self.youtube.busy:
+            job = self.youtube.job
+            if (self.alert('Vols aturar la prova de YouTube?', '', ('Continua', 'Atura')) == A.NSAlertSecondButtonReturn
+                    and self.youtube.job is job):
+                self.youtube.cancel()
+            return
+        if self.alert('Vols provar YouTube?', PROMPT, ('Prova', 'Cancel·la')) == A.NSAlertFirstButtonReturn:
+            try:
+                self.youtube.start()
+            except OSError:
+                self.alert('Prova de YouTube', MESSAGES['storage'])
 
     @objc.python_method
     def start_update_check(self, silent=False):
@@ -231,23 +253,11 @@ class Controller(NSObject):
         self.update_checking = True
 
         def _worker():
-            from updater import update_engine, check_app_update, mark_auto_checked
-            eng_res = None
-            eng_err = ''
-            app_res = None
-            app_err = ''
+            from updater import check_updates
             try:
-                eng_res = update_engine()
-            except Exception as exc:
-                eng_err = str(exc)
-            try:
-                app_res = check_app_update(self.app_version, self.github_repo)
-            except Exception as exc:
-                app_err = str(exc)
-            if not app_err:
-                mark_auto_checked()
-            self.pending_update_dialog = (silent, eng_res, eng_err, app_res, app_err)
-            self.update_checking = False
+                self.pending_update_dialog = (silent, *check_updates(self.app_version, self.github_repo))
+            finally:
+                self.update_checking = False
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -349,7 +359,7 @@ class Controller(NSObject):
             return
         action = payload.get('action')
         if action == 'ready':
-            print('AudioMp3 4.8.0: UI_READY', flush=True)
+            print('AudioMp3 4.9.0: UI_READY', flush=True)
             self._window_status('READY')
             self.window_check_at = time.monotonic() + 2
             self.ready = True
@@ -367,7 +377,8 @@ class Controller(NSObject):
         elif action == 'clear':
             self.files.clear()
         elif action == 'convertFiles':
-            self.files.cancel() if self.files.busy else self.files.start()
+            if self.files.busy == (payload.get('stop') is True):
+                self.files.cancel() if self.files.busy else self.files.start()
         elif action == 'fileDetails':
             self.alert('Detall de l’operació', self.files.error)
         elif action == 'reveal':
@@ -404,10 +415,7 @@ class Controller(NSObject):
                 if url != self.probe.url:
                     self.probe.reset()
                 for row in self.rows:
-                    if not row.busy:
-                        row.clean()
-                        row.message = row.error = row.retry_url = ''
-                        row.auth_needed = False
+                    row.invalidate(payload)
                 self.render()
                 return
             index = parse_row_index(payload.get('row'), len(self.rows))
@@ -416,6 +424,8 @@ class Controller(NSObject):
             row = self.rows[index]
             if action == 'prepare':
                 if any(other.busy for other in self.rows if other is not row):
+                    return
+                if not row.begin_action(payload):
                     return
                 if row.busy:
                     if self.pending_prepare and self.pending_prepare[0] == index:
@@ -431,10 +441,7 @@ class Controller(NSObject):
                 else:
                     url = str(payload.get('url', '')).strip()
                     try:
-                        if platform_index(url) != index:
-                            raise ValueError('No s’ha reconegut la plataforma de l’enllaç.')
-                        from Download import validate_url
-                        validate_url(url)
+                        self.probe.validate_request(index, url, retry_probe=payload.get('retryProbe') is True)
                     except ValueError as error:
                         row.message = str(error)
                         row.error = str(error)
@@ -455,17 +462,19 @@ class Controller(NSObject):
                             if self.probe.loading:
                                 self.probe.cancel()
                             self.start_prepare(index, url, media_format, quality)
-            elif action == 'download' and row.ready and not row.busy:
+            elif action == 'download' and row.ready and not row.busy and row.matches_choice(payload):
+                ready = row.ready
                 is_video = Path(row.ready).suffix.lower() == '.mp4'
                 panel = A.NSSavePanel.savePanel()
                 panel.setTitle_('Desa el vídeo' if is_video else 'Desa l’àudio')
                 panel.setNameFieldStringValue_(Path(row.ready).name)
                 panel.setAllowedFileTypes_(['mp4'] if is_video else ['mp3'])
                 panel.setCanCreateDirectories_(True)
-                panel.setDirectoryURL_(NSURL.fileURLWithPath_(str(Path.home() / 'Downloads')))
-                if panel.runModal() == A.NSModalResponseOK:
-                    row.start('save', row.ready, str(panel.URL().path()))
-            elif action == 'details':
+                panel.setDirectoryURL_(NSURL.fileURLWithPath_(str(self.save_folder.current())))
+                if (panel.runModal() == A.NSModalResponseOK and not row.busy
+                        and row.ready == ready and row.matches_choice(payload)):
+                    row.start('save', ready, str(panel.URL().path()))
+            elif action == 'details' and row.matches_choice(payload):
                 self.alert('Detall de l’operació', row.error)
         self.render()
 
@@ -475,9 +484,9 @@ class Controller(NSObject):
         if index == 2 and urlsplit(url).path.startswith('/stories/'):
             self.rows[index].media_format = media_format
             self.rows[index].quality = quality
-            self.instagram_service().story(url)
+            self.instagram_service().story(media_url(url))
         else:
-            self.rows[index].start('prepare', url, media_format=media_format, quality=quality)
+            self.probe.start_media(self.rows[index], url, media_format, quality)
 
     def tick_(self, timer):
         try:
@@ -488,6 +497,15 @@ class Controller(NSObject):
 
     @objc.python_method
     def poll_jobs(self):
+        if self.youtube.busy and self.app.modalWindow() is None:
+            result = self.youtube.poll()
+            if result is not None:
+                from youtube_check import report
+                try:
+                    build = (ROOT / 'BUILD.txt').read_text(encoding='ascii').strip()[:12]
+                except OSError:
+                    build = self.app_version
+                self.alert(*report(result, build))
         if self.window_check_at is not None and time.monotonic() >= self.window_check_at:
             self.window_check_at = None
             self._window_status('TICK')
@@ -539,13 +557,14 @@ class Controller(NSObject):
         if self.pending_prepare and not self.probe.loading:
             p_index, p_url, p_fmt, p_qual = self.pending_prepare
             self.pending_prepare = None
-            self.rows[p_index].native_pending = False
-            self.start_prepare(p_index, p_url, p_fmt, p_qual)
+            if self.probe.finish_wait(self.rows[p_index], p_url):
+                self.start_prepare(p_index, p_url, p_fmt, p_qual)
         if self.files.tick():
             self.reveal(self.files.output)
         for row in self.rows:
-            event = row.tick()
+            event = self.probe.tick_row(row)
             if event and event[0] == 'saved':
+                self.save_folder.remember(event[1])
                 self.reveal(event[1])
             elif event and event[0] == 'auth' and event[1]:
                 self.start_prepare(row.number, event[1], row.media_format, row.quality)
@@ -600,6 +619,7 @@ class Controller(NSObject):
                 return A.NSTerminateCancel
         if self.instagram is not None:
             self.instagram.cancel(silent=True)
+        self.youtube.cancel()
         self.probe.cancel()
         self.files.cancel()
         for row in self.rows:
@@ -622,7 +642,7 @@ def main():
     global CONTROLLER
     if sys.platform != 'darwin' or platform.machine() != 'arm64':
         raise RuntimeError('Aquesta edició necessita un Mac amb Apple Silicon.')
-    print('AudioMp3 4.8.0: STARTING', flush=True)
+    print('AudioMp3 4.9.0: STARTING', flush=True)
     app = A.NSApplication.sharedApplication()
     CONTROLLER = Controller.alloc().init()
     app.setDelegate_(CONTROLLER)

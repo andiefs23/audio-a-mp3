@@ -1,33 +1,71 @@
-# Àudio a MP3 · Traspàs de desenvolupament
+# El Baixador 4.9
 
-**Objectiu:** continuar l’app sense Codex. Obre aquesta carpeta a l’editor que prefereixis. És una còpia del projecte de desenvolupament del **11 de desembre de 2026**, no un instal·lador ni un historial Git.
+Converteix enllaços a MP3 o MP4 i arxius locals a MP3.
 
-## Per on començar
+## Com funciona
 
-| Part | Fitxers | Estat |
+1. A **Enllaços**, enganxa l’adreça d’un vídeo de YouTube, X, Instagram o TikTok.
+2. Tria **Àudio** o **Vídeo**. Prem **Converteix a MP3** o **Prepara MP4**.
+3. Quan el fitxer estigui a punt, prem **Descarrega MP3** o **Descarrega MP4** i tria on desar-lo.
+
+Per convertir fitxers del teu equip, obre **Arxius** i prem **Afegeix arxius**. Pots afegir-ne més d’un.
+
+Spotify només admet enllaços de pistes individuals i sortida MP3. L’app compara el títol, l’artista, la durada i la versió amb les dades de YouTube. Si no troba una coincidència prou clara, s’atura.
+
+Fes servir contingut propi o amb permís. Si el servei demana una verificació, obre l’enllaç al navegador. Si tens el fitxer original, el pots convertir des d’**Arxius**.
+
+## Instal·lació i actualitzacions
+
+| Sistema | Requisits | Instal·lació |
 |---|---|---|
-| Mac | `macos/App.py`, `core.py`, `Entry.py`, `Launcher.c` | Codi editable del projecte actual, basat en Mac 4.5 amb canvis locals posteriors. Apple Silicon, macOS 13+. No és un DMG de versió nova. |
-| Interfície Mac | `macos/ui/index.html`, `style.css`, `app.js`, `platforms.js` | HTML, CSS i JS servits a WebKit. Aquesta còpia fa servir font del sistema i distintius neutres. |
-| Enllaços i conversió | `macos/network/Download.py`, `SpotifyMatch.py`, `worker.py`, `native_media.py` | Treball en segon pla. Spotify identifica la pista; no n’extreu l’àudio directament. Només s’ha de provar amb material propi o autoritzat. |
-| Windows 5.1.0 | `windows/payload/network/`, `Installer.nsi`, `publisher.py`, `Prepara-versio.cmd` | Scripts editables de xarxa, preparació i publicació. **Falta el codi font de la interfície principal.** Del paquet original només se’n conserva el binari com a referència fora d’aquest ZIP. |
+| Mac | Xip Apple, macOS 13 o posterior | Obre el DMG i arrossega El Baixador a Aplicacions. |
+| Windows | Windows x64 i Microsoft Edge WebView2 | Tanca l’app i executa l’instal·lador. |
 
-## Mac: entorn de desenvolupament
+La versió normal consulta el canal públic de GitHub. Pots fer la comprovació manualment des d’**El Baixador → Comprova actualitzacions…**. En actualitzar des de la 4.8, Windows descarrega i comprova l’instal·lador després de l’acceptació i torna a obrir l’app. Al Mac cal copiar l’app des del DMG.
 
-1. Treballa en un Mac Apple Silicon amb macOS 13 o posterior. Necessites les eines de compilació d’Xcode/Clang, Python 3.13 amb capçaleres i biblioteca compartida, PyObjC (Cocoa/WebKit), FFmpeg i QuickJS. Node serveix per a la prova de detecció a JavaScript.
-2. El llançador espera una disposició concreta: `macos/runtime` (inclou `include/python3.13`, biblioteques i executable) i `macos/bin` (FFmpeg i QuickJS). Revisa `macos/licenses/DEPENDENCIES.json` per les versions de la base 4.5; comprova la procedència i les llicències abans de reempaquetar. El propietari pot facilitar una còpia del DMG 4.5 com a referència privada per recuperar aquests components, o els pots reconstruir amb dependències verificades. Un venv sol no substitueix automàticament el runtime incrustat.
-3. Amb les dependències posades als llocs indicats, executa `python3 scripts/build-dev-mac.py` i obre `build/Audio-MP3-Dev.app`. És una compilació de desenvolupament local; no és signada ni preparada per distribuir. No cal tocar la còpia instal·lada. Si falla l’obertura, comprova el registre de desenvolupament i les versions dels binaris abans de substituir-los.
-4. Per a les proves locals: `macos/runtime/bin/python3 -m unittest discover -s tests -p test_links.py`. Prova OGG i vídeo curt propis, nom duplicat i fitxer invàlid: originals intactes, MP3 estèreo a 320 kbps i missatge entenedor si falla. La prova d’integració necessita FFmpeg al lloc previst. `tests/check_live.py` és una comprovació separada que accedeix a serveis externs: revisa els enllaços i no l’executis amb comptes o mitjans que no estiguis autoritzat a usar.
+Per comprovar la connexió i els dos formats, obre **El Baixador → Prova YouTube…**. L’app llegeix els dos fitxers i els esborra en acabar.
 
-**Verificació del traspàs:** Les 5 proves automatitzades locals han passat amb el runtime de desenvolupament del Mac, inclosa una conversió real d’un to sintètic amb FFmpeg. Les proves de l’extractor simulen els serveis: això no verifica els accessos remots ni el muntatge del ZIP en un Mac net.
+A **Configuració** pots enviar un suggeriment directament a l’equip sense cap compte de GitHub.
 
-## Windows: allò que cal per reprendre de debò
+## Desenvolupament
 
-Per editar i recompilar la finestra principal necessites **la carpeta de fonts original de Windows**, inclosos fitxers de projecte, recursos i passos de build. L’EXE o l’instal·lador serveixen per reproduir el comportament, no com a substitut del codi. Si no reapareixen les fonts, valora amb el propietari una interfície nova sobre els scripts recuperats i pressuposta-la com una feina separada. No donis el projecte Windows per recompilable.
+| Component | Font |
+|---|---|
+| Finestra del Mac | `macos/App.py`, `macos/Launcher.c` |
+| Finestra de Windows | `windows/app_win.py`, `windows/Installer.nsi` |
+| Interfície compartida | `macos/ui/` |
+| Conversió i enllaços | `macos/worker.py`, `macos/network/Download.py`, `macos/network/SpotifyMatch.py` |
+| Xarxa de Windows | `windows/payload/network/WindowsNetwork.py`, `windows/update_transport.py` |
+| Actualitzacions | `macos/updater.py`, `macos/release_asset.py`, `windows/auto_update.py` |
 
-L’instal·lador i l’actualitzador necessiten un entorn de Windows de prova, NSIS, WinSparkle i els binaris indicats als manifestos. Valida en un Windows net la instal·lació i l’actualització de prova abans de distribuir. El repositori públic de descàrregues no és el repositori font. No publiquis ni substitueixis el canal d’actualització com a part del traspàs.
+La versió de l’app prové de `macos/Info.plist` i de `windows/VERSION`. Totes dues han de coincidir. Les còpies antigues de `Download.py` i `SpotifyMatch.py` a `windows/payload/network/` no entren a l’executable.
 
-## Primer lliurament del developer
+### Mac
 
-Una compilació local de Mac reproduïble amb una nota de versions i comandes; prova bàsica amb fitxers propis; i confirmació de si pot construir Windows amb el font original o cal reconstruir-ne la interfície. No cal afegir funcionalitats abans de tenir aquesta base.
+Fes servir un Mac amb xip Apple, les eines de compilació d’Xcode i el conjunt de Python 3.13, PyObjC, FFmpeg i QuickJS del projecte. El script `scripts/setup-mac-deps.py` prepara les carpetes `macos/runtime` i `macos/bin`. QuickJS es compila per a arm64 i macOS 13 des de la revisió fixada al registre de dependències. Per utilitzar el codi ja disponible al disc, passa l’opció `--quickjs-source` amb el camí d’una còpia Git de la revisió indicada a `macos/licenses/QuickJS-ng-build.json`. La compilació de referència es va fer amb Apple clang 21. Si canvia la compilació, verifica la procedència i l’empremta del nou executable abans de revisar el registre. El preparador rebutja eines que no coincideixin amb les empremtes fixades.
 
-**No inclòs:** claus de signatura, comptes, cookies, sessions, captures, dades personals, paquets originals, binaris, historial Git, tipografies corporatives ni logotips de plataformes. Sigues prudent amb les llicències si cal distribuir. Per col·laborar, fes servir un repositori privat i mantén la signatura i la publicació en mans del propietari.
+En una còpia neta amb les dependències preparades, comprova el codi amb aquestes ordres.
+
+```sh
+macos/runtime/bin/python3.13 -B -m unittest discover -s tests -v
+node tests/settings-ui.js
+```
+
+Per generar el paquet executa `python3 scripts/build-release-mac.py`. La comprovació de cada binari arm64 i dels paquets Python precedeix la creació del DMG. El resultat queda a `build/release/`. La signatura local predeterminada no inclou notarització.
+
+### Windows
+
+Segueix el flux **Build Windows x64** de `.github/workflows/build-windows.yml`. Utilitza Python 3.13, PyInstaller i NSIS. El flux comprova el programa empaquetat, la instal·lació i l’actualització des de la 4.8 abans de desar l’artefacte. L’antic preparador `windows/Prepara-versio.cmd` correspon a una altra distribució i queda fora d’aquest procés.
+
+El preparador de Windows comprova les empremtes del ZIP i de l’executable d’FFmpeg i la de QuickJS abans d’utilitzar-los. Els avisos de Windows es generen a partir de les versions incloses. Es comproven el paquet, la instal·lació i l’adaptador de xarxa.
+
+### Fitxers i comprovació
+
+`SHA256SUMS.txt` identifica els fitxers del codi font d’aquesta revisió. Les empremtes dels instal·ladors es comproven per separat. Els dos fitxers de la versió normal comparteixen etiqueta i número de versió.
+
+- `El-Baixador-4.9.0-arm64.dmg`
+- `El-Baixador-4.9.0-x64-Setup.exe`
+
+### Comprovacions de reinstal·lació per a Windows
+
+El flux de compilació aplica les versions de `windows/constraints-4.9.txt`, registrades durant les proves dels instal·ladors de la 4.9. Les versions 4.6 i 4.7 es reconeixen pel registre i els fitxers originals. A la màquina temporal també es comprova el pas de la 4.7 a la nova versió. La instal·lació manual i l’automàtica preparen i comproven una còpia temporal abans de substituir l’executable, les dependències i el desinstal·lador. El reinici automàtic es reserva per a una actualització acceptada des de l’aplicació. A la màquina temporal del flux de Windows es prova una reinstal·lació amb el desinstal·lador obert i una altra amb fitxers obsolets. Si una restauració falla durant la instal·lació, cal conservar la carpeta de recuperació indicada pel programa.

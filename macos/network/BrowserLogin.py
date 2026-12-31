@@ -93,7 +93,7 @@ def save_session(cookies, user_agent='', browser='edge') -> None:
     os.replace(temporary, path)
 
 
-def session_cookiefile(work: Path) -> str | None:
+def session_cookiefile(work: Path) -> tuple[str, str] | None:
     path = session_path()
     if not path.is_file():
         return None
@@ -119,7 +119,8 @@ def session_cookiefile(work: Path) -> str | None:
     if not any(c.name == 'sessionid' for c in jar):
         return None
     jar.save(ignore_discard=True, ignore_expires=False)
-    return str(work / 'session.txt')
+    agent = saved.get('user_agent', '') if isinstance(saved, dict) else ''
+    return str(work / 'session.txt'), agent if isinstance(agent,str) else ''
 
 
 def preferences_path() -> Path:
@@ -149,13 +150,6 @@ def profile_path(choice: str) -> Path:
 def has_browser_session() -> bool:
     return session_path().is_file() and (preferred_browser() == 'webkit' or profile_path(preferred_browser()).is_dir())
 
-
-def saved_user_agent() -> str:
-    try:
-        saved = json.loads(protect(session_path().read_bytes(), decrypt=True))
-        return saved.get('user_agent', '') if isinstance(saved, dict) else ''
-    except (OSError, ValueError, TypeError):
-        return ''
 
 
 def disconnect() -> None:

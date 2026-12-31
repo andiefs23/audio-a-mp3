@@ -10,14 +10,15 @@ import sys
 import time
 import unittest
 from unittest.mock import patch, Mock
-from urllib.parse import parse_qs, urlsplit
+from urllib.error import HTTPError
+import threading
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'macos'), str(ROOT / 'windows')]
 import app_win
 import updater
 import release_asset
-from app_settings import Settings, suggestion_url
+from app_settings import Settings, send_suggestion, SUGGESTIONS, _NoRedirect
 
 if sys.platform == 'darwin':
     import App
@@ -128,6 +129,10 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(confirm.call_args.args[0]['url'], release('99.1')['assets'][1]['browser_download_url'])
                 browser.assert_not_called()
             browser.reset_mock()
+            for code in (403, 429, 502):
+                body = io.BytesIO()
+                self.assertEqual(check(HTTPError('https://api.github.com',code,'',{},body)), 'unknown')
+                self.assertTrue(body.closed)
             self.assertEqual(check(ConnectionError('offline')), 'offline')
             controller.handle(dict(action='settingsDownload'))
             browser.assert_not_called()
@@ -140,19 +145,16 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(check(invalid), 'unknown')
             controller.handle(dict(action='settingsDownload'))
             browser.assert_not_called()
-            controller.handle(dict(action='settingsSuggest', message='  '))
-            browser.assert_not_called()
             msg = 'Més àudio, si us plau! & ? # +\nUna altra línia.'
-            controller.handle(dict(action='settingsSuggest', message=msg, diagnostic='ignored'))
-            flush()
-            self.assertEqual(events[-1]['notice'], 'draft')
-            url = urlsplit(browser.call_args.args[0])
-            self.assertEqual((url.scheme, url.netloc, url.path), ('https','github.com','/andiefs23/audio-a-mp3/issues/new'))
-            self.assertEqual(parse_qs(url.query), {'title':['Suggeriment per a El Baixador'], 'body':[msg]})
-            browser.return_value = False
-            controller.handle(dict(action='settingsSuggest', message=msg))
-            flush()
-            self.assertEqual(events[-1]['notice'],'failed')
+            with patch('app_settings.send_suggestion', return_value='sent') as deliver:
+                controller.handle(dict(action='settingsSuggest', message=msg, diagnostic='ignored'))
+                deadline = time.monotonic() + 2
+                while controller.settings.sending and time.monotonic() < deadline:
+                    time.sleep(.005)
+                flush()
+                self.assertEqual(events[-1]['notice'], 'sent')
+                deliver.assert_called_once_with(msg)
+                browser.assert_not_called()
             engine.assert_not_called()
 
     @unittest.skipUnless(sys.platform == 'darwin', 'Cocoa only')
@@ -167,5 +169,90 @@ class SettingsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 updater.check_app_update('4.6','other/repo')
             fetch.assert_not_called()
-        with self.assertRaises(ValueError):
-            suggestion_url('x' * 401)
+        with patch('app_settings.build_opener') as opener:
+            self.assertEqual(send_suggestion('x' * 1601), 'shorten')
+            self.assertEqual(send_suggestion('😀' * 801), 'shorten')
+            self.assertEqual(send_suggestion(' '), 'empty')
+            opener.assert_not_called()
+
+    def test_windows_suggestion_uses_native_transport_once(self):
+        sys.path.append(str(ROOT/'windows/payload/network'))
+        import WindowsNetwork as W
+        with patch.object(W, '_API') as api, patch('app_settings.sys.platform','win32'), patch('app_settings.build_opener') as op:
+            for status, data, expected in [(200,b'{"success":true}','sent'),(302,b'', 'unsent'),
+                    (200,b'<body onload="window">','unsent'),(429,b'','limited'),(503,b'','unsent')]:
+                api.open.reset_mock()
+                stream = io.BytesIO(data)
+                api.open.return_value = stream, {}, status
+                self.assertEqual(send_suggestion('Missatge de prova'), expected)
+                self.assertTrue(stream.closed)
+                api.open.assert_called_once()
+                url, method, headers, body, timeout = api.open.call_args.args
+                normalized = {k.lower():v for k,v in headers.items()}
+                self.assertEqual(normalized['accept-encoding'],'identity')
+                self.assertEqual(normalized['x-el-baixador'],'1')
+                self.assertEqual(normalized['content-type'],'application/json')
+                self.assertEqual((url,method,timeout), (SUGGESTIONS,'POST',30))
+                self.assertEqual(json.loads(body),{'missatge':'Missatge de prova'})
+            op.assert_not_called()
+
+    @patch('app_settings.sys.platform','darwin')
+    def test_delivery_is_private(self):
+        with patch('app_settings.build_opener') as op:
+            send = op.return_value.open
+            send.return_value.__enter__.return_value = addinfourl(io.BytesIO(b'{"success":true}'), {}, SUGGESTIONS, 200)
+            self.assertEqual(send_suggestion('  Hola, és una prova. '), 'sent')
+            req = send.call_args.args[0]
+            self.assertEqual(req.full_url, SUGGESTIONS)
+            self.assertEqual(req.get_method(), 'POST')
+            self.assertEqual(json.loads(req.data), {'missatge':'Hola, és una prova.'})
+            self.assertIsInstance(op.call_args.args[0], _NoRedirect)
+            self.assertIsNone(_NoRedirect().redirect_request(None))
+            send.return_value.__enter__.return_value = addinfourl(io.BytesIO(b'{"success":false}'), {}, SUGGESTIONS, 200)
+            self.assertEqual(send_suggestion('text'), 'unsent')
+            for code, notice in ((429,'limited'),(503,'unsent')):
+                send.side_effect = HTTPError(SUGGESTIONS,code,'',{},io.BytesIO())
+                self.assertEqual(send_suggestion('text'), notice)
+
+    def test_only_one_message_at_a_time(self):
+        gate = threading.Event()
+        settings = Settings('4.8.0', Mock())
+        def offline(_):
+            gate.wait(2)
+            raise OSError()
+        with patch('app_settings.send_suggestion', side_effect=offline) as post:
+            msg = dict(action='settingsSuggest',message='Hola')
+            settings.handle(msg)
+            settings.handle(msg)
+            gate.set()
+            self.assertEqual(settings.events.get(timeout=3)['notice'], 'unsent')
+            post.assert_called_once()
+            self.assertFalse(settings.sending)
+
+    def test_confirm_only_a_complete_explicit_success(self):
+        from app_settings import _delivery_result
+
+        class Fragmented(io.BytesIO):
+            def read(self, size):
+                return super().read(min(4, size))
+
+        for status, data, expected in (
+                (200, b'{"success":true}', 'sent'),
+                (200, b'{"success":1}', 'unsent'),
+                (200, b'{"success":"true"}', 'unsent'),
+                (200, b'["success"]', 'unsent'),
+                (200, b'{"success":true}'.ljust(2048) + b'x', 'unsent'),
+                (200, b'<body onload="window">', 'unsent'),
+                (200, b'\xff', 'unsent'),
+                (204, b'', 'unsent'),
+                (307, b'{"success":true}', 'unsent'),
+                (429, b'', 'limited')):
+            with self.subTest(status=status, expected=expected):
+                self.assertEqual(_delivery_result(Fragmented(data), status), expected)
+
+    def test_thread_failure_releases_composer(self):
+        settings = Settings('4.8.0', Mock())
+        with patch('app_settings.threading.Thread.start', side_effect=RuntimeError()):
+            settings.handle(dict(action='settingsSuggest', message='Hola'))
+            self.assertFalse(settings.sending)
+            self.assertEqual(settings.events.get_nowait()['notice'], 'unsent')

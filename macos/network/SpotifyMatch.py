@@ -14,9 +14,40 @@ from urllib.parse import urlsplit
 
 
 class SpotifyError(ValueError):
-    def __init__(self, message):
+    def __init__(self, message, stage='Spotify'):
         self.user_message = message
-        super().__init__(message)
+        self.stage = stage
+        super().__init__(stage + '. ' + message)
+
+
+def request_failure(error, stage):
+    """Keep the service and stage, never the request URL or response body."""
+    if stage != 'Spotify':
+        from youtube_check import failure, MESSAGES, STOP_REASONS
+        reason = failure(error)
+        if reason in STOP_REASONS or reason == 'timeout':
+            message = {
+                'verification': 'YouTube demana una verificació humana.',
+                'account': 'YouTube demana iniciar sessió.',
+                'access': 'YouTube ha denegat la petició.',
+                'timeout': 'S’ha esgotat el temps de connexió amb YouTube.',
+            }.get(reason, MESSAGES[reason])
+            return SpotifyError(message, stage)
+    from Download import http_status
+    from youtube_check import failure, MESSAGES
+    if stage == 'Spotify' and http_status(str(error)) in (404,410):
+        return SpotifyError('Aquesta fitxa de Spotify ja no està disponible.')
+    service = 'Spotify' if stage == 'Spotify' else 'YouTube'
+    reason = failure(error)
+    message = {
+        'access': f'{service} ha denegat la petició.',
+        'account': f'{service} demana iniciar sessió.',
+        'temporary': f'{service} no pot atendre la petició. Torna-ho a provar més tard.',
+        'network': f'No s’ha pogut connectar amb {service}. Comprova la connexió.',
+        'timeout': f'S’ha esgotat el temps de connexió amb {service}.',
+        'tls': MESSAGES['tls'], 'proxy': MESSAGES['proxy'],
+    }.get(reason)
+    return SpotifyError(message, stage) if message else None
 
 
 @dataclass(frozen=True)
@@ -46,7 +77,7 @@ def track_id(url):
             raise ValueError()
         return match[1]
     except ValueError:
-        raise SpotifyError("Enganxa l’enllaç complet d’una cançó de Spotify. De moment, els àlbums i les llistes no estan disponibles.") from None
+        raise SpotifyError("Enganxa l’enllaç d’una cançó de Spotify.") from None
 
 
 class EmbedParser(HTMLParser):
@@ -72,9 +103,13 @@ def parse_embed(page, expected_id):
     try:
         parser = EmbedParser()
         parser.feed(page)
+        if not parser.parts:
+            raise SpotifyError("Spotify ha retornat una pàgina sense les dades de la cançó.")
         data = json.loads("".join(parser.parts))
+        if not isinstance(data, dict):
+            raise ValueError()
         entity = data["props"]["pageProps"]["state"]["data"]["entity"]
-        if entity.get("type") != "track" or entity.get("uri") != "spotify:track:" + expected_id:
+        if not isinstance(entity,dict) or entity.get("type") != "track" or entity.get("uri") != "spotify:track:" + expected_id:
             raise ValueError()
         title = entity.get("name") or entity.get("title")
         artists = tuple(a["name"].strip() for a in entity["artists"] if isinstance(a, dict) and isinstance(a.get("name"), str))
@@ -88,6 +123,8 @@ def parse_embed(page, expected_id):
         explicit = entity.get("isExplicit")
         return Track(expected_id, title.strip(), artists, duration / 1000,
                      explicit if isinstance(explicit, bool) else None)
+    except SpotifyError:
+        raise
     except (KeyError, TypeError, ValueError):
         raise SpotifyError("No s’ha pogut llegir aquesta cançó de Spotify. Comprova l’enllaç o torna-ho a provar més tard.") from None
 
@@ -116,7 +153,8 @@ def fetch_track(url, ydl):
     except SpotifyError:
         raise
     except Exception as error:
-        raise SpotifyError("No s’ha pogut connectar amb Spotify. Torna-ho a provar més tard.") from error
+        problem = request_failure(error, 'Spotify')
+        raise (problem or SpotifyError("No s’ha pogut llegir la fitxa de Spotify.")) from None
 
 
 def norm(text):
@@ -156,6 +194,10 @@ def youtube_url(info):
     return "https://www.youtube.com/watch?v=" + ident
 
 
+def duration_tolerance(track):
+    return max(2.5, min(5.0, track.duration * .015))
+
+
 def match_score(track, info):
     if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming") or not youtube_url(info):
         return None
@@ -163,7 +205,7 @@ def match_score(track, info):
     if isinstance(length, bool) or not isinstance(length, (int, float)) or not math.isfinite(length):
         return None
     difference = abs(length - track.duration)
-    if difference > max(2.5, min(5.0, track.duration * .015)):
+    if difference > duration_tolerance(track):
         return None
     title = str(info.get("title") or "")
     music_title = str(info.get("track") or "")
@@ -210,10 +252,17 @@ def match_score(track, info):
     return (100 if topic else 90 if generated else 80) + (5 if generated else 0) - difference
 
 
+def verify_selection(track, expected_url, info):
+    """Keep the original video identity as well as the recording metadata."""
+    if (not expected_url or not isinstance(info, dict)
+            or youtube_url(info) != expected_url or match_score(track, info) is None):
+        raise SpotifyError("La coincidència de YouTube ha canviat. Torna-ho a provar.", 'Coincidència')
+
+
 def choose(track, candidates):
     ranked = [(score, info) for info in candidates if (score := match_score(track, info)) is not None]
     if not ranked:
-        raise SpotifyError("No s’ha trobat una coincidència prou clara a YouTube. Pots enganxar directament l’enllaç de YouTube que vulguis convertir.")
+        raise SpotifyError("No s’ha trobat una coincidència prou clara a YouTube.", 'Coincidència')
     ranked.sort(key=lambda pair: pair[0], reverse=True)
     # Duplicated uploads of the same recording are acceptable only after all
     # hard artist/title/version/duration checks have passed.
@@ -221,9 +270,9 @@ def choose(track, candidates):
 
 
 def resolve(url, ydl, notify):
-    notify("Llegint la cançó de Spotify…")
+    notify("Connectant…")
     track = fetch_track(url, ydl)
-    notify("Buscant a YouTube · " + track.name)
+    notify("Cercant…")
     candidates = []
     seen = set()
     # Search text includes both song and artist; a user-controlled title is
@@ -231,30 +280,49 @@ def resolve(url, ydl, notify):
     queries = [f"{track.title} {track.artists[0]} topic",
                f'"{track.title}" "{track.artists[0]}" "Provided to YouTube"']
     failed_searches = 0
+    failed_details = 0
     for query in queries:
         try:
             results = ydl.extract_info("ytsearch8:" + query, download=False) or {}
-        except Exception:
+            entries = list(results.get("entries") or [])
+        except Exception as error:
+            if problem := request_failure(error, 'Cerca de YouTube'):
+                raise problem from None
             failed_searches += 1
             continue
-        for entry in results.get("entries") or []:
-            if not entry or not (target := youtube_url(entry)) or target in seen:
+        for entry in entries:
+            if not isinstance(entry, dict) or not (target := youtube_url(entry)) or target in seen:
+                continue
+            # Flat search durations are rounded. Leave one second of slack,
+            # then apply the original strict check to the complete metadata.
+            length = entry.get('duration')
+            if (entry.get('is_live') or entry.get('live_status') in ('is_live', 'is_upcoming')
+                    or (type(length) in (float, int) and math.isfinite(length) and length > 0
+                        and abs(track.duration - length) > duration_tolerance(track) + 1)):
                 continue
             seen.add(target)
             try:
                 info = ydl.extract_info(target, download=False)
-            except Exception:
+            except Exception as error:
+                if problem := request_failure(error, 'Fitxa de YouTube'):
+                    raise problem from None
+                failed_details += 1
                 continue
-            if info:
+            if isinstance(info, dict) and youtube_url(info) == target:
                 candidates.append(info)
                 score = match_score(track, info)
-                if score is not None and score >= 100:
-                    notify("Coincidència de YouTube trobada · " + track.name)
+                # Only a strong verified match can end the search early.
+                if score is not None and score >= 92:
+                    notify("Preparant l’àudio…")
                     return track, info
+            else:
+                failed_details += 1
         if any(match_score(track, info) is not None for info in candidates):
             break
-    if failed_searches == len(queries):
-        raise SpotifyError("Ara mateix no s’ha pogut cercar a YouTube. Torna-ho a provar més tard.")
+    if not candidates and failed_details:
+        raise SpotifyError("No s’han pogut llegir les fitxes de YouTube.", 'Fitxa de YouTube')
+    if not candidates and failed_searches:
+        raise SpotifyError("Ara mateix no s’ha pogut cercar a YouTube.", 'Cerca de YouTube')
     chosen = choose(track, candidates)
-    notify("Coincidència de YouTube trobada · " + track.name)
+    notify("Preparant l’àudio…")
     return track, chosen

@@ -1,10 +1,53 @@
 'use strict';
 const isMacNative = Boolean(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.app);
 let native = isMacNative || Boolean(window.pywebview && window.pywebview.api);
+let windowsDispatch = null;
+let choice = 0;
+let stopError = null, fileStopError = false;
+const stopMessage = 'No s’ha pogut aturar. Torna-ho a provar.';
+function deliveryFailed(action, extra) {
+  if (action === 'settingsSuggest') return window.settingsChanged({notice:'unsent'});
+  if (action === 'settingsCheck') return window.settingsChanged({state:'unknown'});
+  if (action === 'probe' || action === 'urlChanged') return;
+  if (action === 'prepare' && extra.stop) {
+    const row = linkState?.rows[extra.row];
+    if (row?.busy && row.choice === extra.choice) {
+      stopError = {row:extra.row, choice:extra.choice};
+      renderLink();
+    }
+    return;
+  }
+  if (extra.choice != null && extra.choice !== choice) return;
+  if (action === 'convertFiles' && extra.stop && linkState?.files?.busy) {
+    fileStopError = true;
+    renderFiles(linkState.files);
+    return;
+  }
+  const files = ['add','clear','convertFiles','fileDetails','reveal'].includes(action);
+  const target = $(files ? 'file-status' : 'link-status');
+  target.textContent = 'No s’ha pogut iniciar l’operació. Torna-ho a provar.';
+  target.hidden = false;
+  target.classList.add('error');
+}
 const send = (action, extra = {}) => {
   const payload = JSON.stringify({action, ...extra});
-  if (isMacNative) window.webkit.messageHandlers.app.postMessage(payload);
-  else if (window.pywebview && window.pywebview.api && window.pywebview.api.dispatch) window.pywebview.api.dispatch(payload);
+  const failed = () => deliveryFailed(action, extra);
+  if (isMacNative) {
+    try { window.webkit.messageHandlers.app.postMessage(payload); }
+    catch { failed(); }
+  } else if (window.pywebview?.api?.dispatch) {
+    // The Windows bridge can start callbacks on different threads. Wait
+    // only for each command to be queued, never for a conversion to finish.
+    const submit = () => window.pywebview.api.dispatch(payload);
+    let response;
+    try { response = windowsDispatch ? windowsDispatch.then(submit) : submit(); }
+    catch { failed(); return; }
+    if (response?.then) {
+      const ack = Promise.resolve(response).catch(failed);
+      windowsDispatch = ack;
+      ack.then(() => { if (windowsDispatch === ack) windowsDispatch = null; });
+    }
+  } else if (native) failed();
 };
 const $ = id => document.getElementById(id);
 let current = 'links', activeIndex = -1, linkState = null, selectedFormat = 'mp3', selectedQuality = '1080', userPickedQuality = false, probeTimer = null, lastOptionsKey = '';
@@ -49,20 +92,31 @@ for (const [id, other] of [['tab-files', 'tab-links'], ['tab-links', 'tab-files'
 }
 for (const id of ['add', 'add-more']) $(id).onclick = () => send('add');
 $('clear').onclick = () => send('clear');
-$('file-convert').onclick = () => send('convertFiles');
+$('file-convert').onclick = event => {
+  if (event?.detail > 1) return;
+  if (fileStopError) { fileStopError = false; renderFiles(linkState.files); }
+  send('convertFiles', {stop: Boolean(linkState?.files?.busy)});
+};
 $('file-details').onclick = () => send('fileDetails');
 $('reveal').onclick = () => send('reveal');
 
 function invalidatePrepared() {
+  choice++;
+  if (linkState?.probe && linkState.probe.url !== $('link-url').value.trim()) linkState.probe = null;
   if (linkState) linkState.rows = linkState.rows.map(row => row.busy ? row : {...row, busy: false, ready: false, readyFormat: '', message: '', error: false});
-  send('urlChanged', {url: $('link-url').value.trim()});
+  send('urlChanged', {url: $('link-url').value.trim(), choice});
+}
+
+function probeNotice(url) {
+  const probe = linkState?.probe;
+  return activeIndex === 0 && probe?.url === url ? probe.notice || '' : '';
 }
 
 function scheduleProbe() {
   clearTimeout(probeTimer);
   const url = $('link-url').value.trim();
-  // Probe YouTube in both MP3 and MP4 modes so both formats hit the warm probe cache.
-  if (!native || activeIndex !== 0 || !url) return;
+  if (!native || activeIndex !== 0 || !url || selectedFormat !== 'mp4' || probeNotice(url)) return;
+  if (linkState?.probe?.url === url && (linkState.probe.loading || linkState.probe.qualities?.length)) return;
   probeTimer = setTimeout(() => send('probe', {url}), 60);
 }
 
@@ -128,8 +182,10 @@ function renderLink() {
   const rows = linkState ? linkState.rows : [];
   const busyIndex = rows.findIndex(row => row.busy);
   const busy = busyIndex >= 0;
-  if (busy) activeIndex = busyIndex;
-  const row = rows[activeIndex];
+  if (stopError && (stopError.row !== busyIndex || stopError.choice !== rows[busyIndex]?.choice)) stopError = null;
+  const currentRow = rows[activeIndex];
+  const row = currentRow?.choice == null || currentRow.choice === choice ? currentRow : null;
+  const previous = busy && (!row || busyIndex !== activeIndex);
   const platform = LinkPlatforms.platforms[activeIndex];
   const videoAllowed = !platform || platform.video !== false;
   const effectiveFormat = videoAllowed ? selectedFormat : 'mp3';
@@ -144,7 +200,7 @@ function renderLink() {
     $('platform-name').textContent = platform.name;
   }
   $('link-hint').hidden = Boolean(platform);
-  $('link-hint').textContent = url ? 'Enganxa un enllaç HTTPS de les plataformes compatibles.' : 'YouTube, Instagram, X, TikTok i Spotify.';
+  $('link-hint').textContent = url ? (/https?:\/\/.*https?:\/\//i.test(url) ? 'Enganxa un sol enllaç.' : 'Enganxa un enllaç HTTPS de les plataformes compatibles.') : 'YouTube, Instagram, X, TikTok i Spotify.';
 
   $('fmt-mp3').classList.toggle('selected', !isVideo);
   $('fmt-mp3').setAttribute('aria-checked', String(!isVideo));
@@ -153,7 +209,7 @@ function renderLink() {
   $('fmt-mp4').classList.toggle('selected', isVideo);
   $('fmt-mp4').setAttribute('aria-checked', String(isVideo));
   $('fmt-mp4').tabIndex = isVideo ? 0 : -1;
-  $('fmt-mp4').disabled = busy;
+  $('fmt-mp4').disabled = busy || !videoAllowed;
   document.querySelector('.link-intro h2').textContent = isVideo ? 'Què vols veure?' : 'Què vols escoltar?';
   $('quality-wrap').hidden = !isVideo;
   syncQualityOptions(url);
@@ -161,13 +217,14 @@ function renderLink() {
 
   $('link-convert').textContent = busy ? 'Atura' : (isVideo ? 'Prepara MP4' : 'Converteix a MP3');
   $('link-convert').classList.toggle('stop', busy);
-  $('link-convert').disabled = !native || activeIndex < 0;
-  const readyIsVideo = row && row.readyFormat === 'mp4';
-  $('link-download').hidden = !(row && row.ready);
-  $('link-download').textContent = readyIsVideo ? 'Descarrega MP4' : 'Descarrega MP3';
+  $('link-convert').disabled = !native || (!busy && activeIndex < 0);
+  const ready = row?.ready && row.readyFormat === effectiveFormat;
+  $('link-convert').hidden = !busy && Boolean(ready);
+  $('link-download').hidden = !ready;
+  $('link-download').textContent = isVideo ? 'Descarrega MP4' : 'Descarrega MP3';
   $('link-download').disabled = busy || !native;
-  $('link-details').hidden = !(row && row.error);
-  const prog = busy && row && row.progress ? row.progress : null;
+  $('link-details').hidden = busy || !row?.error;
+  const prog = busy && !previous && !stopError ? row?.progress : null;
   $('link-progress').hidden = !prog;
   $('link-status').hidden = Boolean(prog);
   if (prog) {
@@ -180,12 +237,17 @@ function renderLink() {
     $('progress-fill').classList.toggle('indeterminate', Boolean(prog.indeterminate));
     $('progress-fill').style.width = prog.indeterminate ? '' : (pct + '%');
   }
-  $('link-status').textContent = row ? row.message : '';
-  $('link-status').classList.toggle('error', Boolean(row && row.error));
+  const notice = !busy && !ready && probeNotice(url);
+  $('link-status').textContent = stopError ? stopMessage : previous ? 'Operació anterior en curs' :
+    row?.ready && !ready && !busy && !row.error ? '' :
+    notice || row?.message || '';
+  $('link-status').classList.toggle('error', Boolean(stopError || row?.error || notice));
   $('auth').hidden = activeIndex !== 2;
   $('auth').textContent = linkState && linkState.connected ? 'Desconnecta Instagram' : 'Inicia sessió a Instagram';
   $('auth').disabled = busy || !native;
 }
+$('link-url').onblur = () => { $('link-url').scrollLeft = 0; };
+$('link-url').onpaste = LinkPlatforms.paste;
 $('link-url').oninput = () => {
   activeIndex = LinkPlatforms.detect($('link-url').value);
   userPickedQuality = false;
@@ -207,19 +269,15 @@ function clearLinkInput() {
 }
 $('link-clear').onclick = clearLinkInput;
 $('fmt-mp3').onclick = () => {
-  if (selectedFormat === 'mp3') return;
+  if (selectedFormat === 'mp3' || LinkPlatforms.platforms[activeIndex]?.video === false) return;
+  clearTimeout(probeTimer);
   selectedFormat = 'mp3';
   invalidatePrepared();
   renderLink();
 };
 $('fmt-mp4').onclick = () => {
   const platform = LinkPlatforms.platforms[activeIndex];
-  if (platform && platform.video === false) {
-    // Switching from an audio-only link (Spotify) to Vídeo clears the link so the user can paste a video right away.
-    selectedFormat = 'mp4';
-    clearLinkInput();
-    return;
-  }
+  if (platform?.video === false) return;
   if (selectedFormat === 'mp4') return;
   selectedFormat = 'mp4';
   invalidatePrepared();
@@ -241,21 +299,34 @@ $('link-quality').onchange = () => {
   invalidatePrepared();
   renderLink();
 };
-$('link-convert').onclick = () => {
+$('link-convert').onclick = event => {
+  if (event?.detail > 1) return;
   clearTimeout(probeTimer);
-  const platform = LinkPlatforms.platforms[activeIndex];
-  const effectiveFormat = (!platform || platform.video !== false) ? selectedFormat : 'mp3';
-  send('prepare', {row: activeIndex, url: $('link-url').value.trim(), format: effectiveFormat, quality: selectedQuality});
+  const running = linkState?.rows.findIndex(row => row.busy) ?? -1;
+  if (running >= 0) {
+    if (stopError) { stopError = null; renderLink(); }
+    send('prepare', {row:running, stop:true, choice:linkState.rows[running].choice});
+    return;
+  }
+  const url = $('link-url').value.trim();
+  const format = LinkPlatforms.platforms[activeIndex]?.video === false ? 'mp3' : selectedFormat;
+  send('prepare', {row:activeIndex, url, format, quality:selectedQuality, choice, retryProbe:Boolean(probeNotice(url))});
 };
 $('link-url').onkeydown = event => {
-  if (event.key === 'Enter' && !$('link-convert').disabled) $('link-convert').click();
+  if (event.key === 'Escape' && !$('link-clear').hidden) clearLinkInput();
+  if (event.key !== 'Enter' || event.isComposing || event.repeat) return;
+  const action = $('link-download').hidden ? $('link-convert') : $('link-download');
+  if (!action.hidden && !action.disabled && !$('link-url').disabled) action.click();
 };
-$('link-download').onclick = () => send('download', {row: activeIndex});
-$('link-details').onclick = () => send('details', {row: activeIndex});
+$('link-download').onclick = event => {
+  if (event?.detail > 1) return;
+  send('download', {row:activeIndex, choice});
+};
+$('link-details').onclick = () => send('details', {row:activeIndex, choice});
 $('auth').onclick = () => send('auth');
 
-window.render = state => {
-  const f = state.files;
+function renderFiles(f) {
+  if (!f.busy) fileStopError = false;
   $('drop').hidden = f.items.length > 0;
   $('queue').hidden = !f.items.length;
   $('file-list').replaceChildren();
@@ -264,7 +335,7 @@ window.render = state => {
     name.textContent = item.name; name.title = item.path; status.textContent = item.status;
     li.append(name, status); $('file-list').append(li);
   }
-  const fprog = f.busy && f.progress ? f.progress : null;
+  const fprog = f.busy && !fileStopError && f.progress ? f.progress : null;
   $('file-progress').hidden = !fprog;
   $('file-status').hidden = Boolean(fprog);
   if (fprog) {
@@ -277,15 +348,18 @@ window.render = state => {
     $('file-progress-fill').classList.toggle('indeterminate', Boolean(fprog.indeterminate));
     $('file-progress-fill').style.width = fprog.indeterminate ? '' : (pct + '%');
   }
-  $('file-status').textContent = f.message;
-  $('file-status').classList.toggle('error', Boolean(f.error));
-  $('file-convert').textContent = f.busy ? 'Atura' : 'Converteix a MP3';
+  $('file-status').textContent = fileStopError ? stopMessage : f.message;
+  $('file-status').classList.toggle('error', Boolean(fileStopError || f.error));
+  $('file-convert').textContent = f.busy ? 'Atura' : f.retry ? 'Torna-ho a provar' : 'Converteix a MP3';
   $('file-convert').classList.toggle('stop', Boolean(f.busy));
-  $('file-convert').disabled = !f.items.length;
-  for (const id of ['clear', 'add', 'add-more']) $(id).disabled = f.busy;
+  $('file-convert').disabled = !native || (!f.busy && (!f.items.length || f.canConvert === false));
+  for (const id of ['clear', 'add', 'add-more']) $(id).disabled = !native || f.busy;
   $('reveal').hidden = !f.output;
-  $('file-details').hidden = !f.error;
+  $('file-details').hidden = f.busy || !f.error;
+}
+window.render = state => {
   linkState = state;
+  renderFiles(state.files);
   renderLink();
 };
 window.nativeDrop = () => tab('files');

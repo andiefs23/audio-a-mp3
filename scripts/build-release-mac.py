@@ -2,8 +2,8 @@
 """Build a self-contained, installable macOS .app bundle and .dmg installer.
 
 Produces:
-- build/release/Àudio a MP3.app  (standalone bundle, no symlinks to source tree)
-- build/release/Audio-a-MP3-<version>-arm64.dmg  (drag-to-Applications DMG)
+- build/release/El Baixador.app  (standalone bundle, no symlinks to source tree)
+- build/release/El-Baixador-<version>-arm64.dmg  (drag-to-Applications DMG)
 
 Requires macos/runtime and macos/bin (run scripts/setup-mac-deps.py first).
 """
@@ -13,11 +13,14 @@ import argparse
 import os
 from pathlib import Path
 import plistlib
+import runpy
 import shutil
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+CHECKS = runpy.run_path(str(Path(__file__).with_name('mac_release_checks.py')))
+PORTABLE = runpy.run_path(str(Path(__file__).with_name('portable_macos.py')))
 SOURCE = ROOT / 'macos'
 RELEASE_DIR = ROOT / 'build/release'
 APP_NAME = 'El Baixador.app'
@@ -95,6 +98,7 @@ def build_app(identity: str) -> tuple[Path, str]:
                 f'Missing dependency: {required}\nRun: python3 scripts/setup-mac-deps.py'
             )
 
+    CHECKS['require_inputs'](SOURCE)
     info_bytes = (SOURCE / 'Info.plist').read_bytes()
     info = plistlib.loads(info_bytes)
     version = str(info.get('CFBundleShortVersionString', '0.0'))
@@ -124,7 +128,14 @@ def build_app(identity: str) -> tuple[Path, str]:
     # 3. Copy runtime/ preserving internal symlinks and pruning unused dev directories
     print('[copy] Copying embedded Python runtime...')
     runtime_dst = resources / 'runtime'
-    shutil.copytree(runtime_src, runtime_dst, symlinks=True, ignore=ignore_runtime_files)
+    # Import the Python packages in process. Installed command-line entry
+    # points refer to the builder's interpreter, which does not ship with the app.
+    def packaged_runtime(directory, names):
+        if Path(directory) == runtime_src / 'bin':
+            return set(names) - {'python', 'python3', 'python3.13'}
+        return ignore_runtime_files(directory, names)
+
+    shutil.copytree(runtime_src, runtime_dst, symlinks=True, ignore=packaged_runtime)
     for rel in RUNTIME_PRUNE_PATHS:
         target = runtime_dst / rel
         if target.exists():
@@ -150,13 +161,20 @@ def build_app(identity: str) -> tuple[Path, str]:
     ], check=True)
     subprocess.run([
         'clang', '-dynamiclib', '-arch', 'arm64', '-mmacosx-version-min=13.0', '-O2',
+        '-install_name', '@rpath/NavigationBridge.dylib',
         '-framework', 'Foundation', '-framework', 'WebKit',
         str(SOURCE / 'NavigationBridge.c'),
         '-o', str(bin_dst / 'NavigationBridge.dylib'),
     ], check=True)
 
+    if not (resources / 'BUILD.txt').is_file():
+        revision = subprocess.check_output(['git', 'rev-parse', '--verify', 'HEAD'], cwd=ROOT, text=True).strip()
+        (resources / 'BUILD.txt').write_text(revision + '\n', encoding='ascii')
+
     # 5. Codesign for Apple Silicon execution
     codesign_bundle(app_path, identity)
+    CHECKS["verify_bundle"](app_path)
+    PORTABLE["verify"](app_path, ROOT)
     return app_path, version
 
 
@@ -188,7 +206,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description='Build installable macOS .app and .dmg.')
     parser.add_argument('--sign', default='-', help='Codesign identity (default: ad-hoc "-")')
     parser.add_argument('--no-dmg', action='store_true', help='Skip creating the .dmg disk image')
-    parser.add_argument('--dmg-only', action='store_true', help='Only create the .dmg from an existing build/release/Àudio a MP3.app')
+    parser.add_argument('--dmg-only', action='store_true', help='Only create the .dmg from an existing build/release/El Baixador.app')
     args = parser.parse_args()
 
     if args.dmg_only:
@@ -197,6 +215,9 @@ def main() -> int:
             raise SystemExit(f'Missing {app_path}; run without --dmg-only first.')
         info = plistlib.loads((app_path / 'Contents/Info.plist').read_bytes())
         version = str(info.get('CFBundleShortVersionString', '0.0'))
+        CHECKS['verify_bundle'](app_path)
+        PORTABLE['verify'](app_path, ROOT)
+        subprocess.run(['codesign', '--verify', '--strict', '--deep', app_path], check=True)
         build_dmg(app_path, version)
         return 0
 

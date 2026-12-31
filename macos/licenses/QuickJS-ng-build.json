@@ -1,0 +1,35 @@
+{
+  "name": "QuickJS-ng",
+  "version": "0.18.0",
+  "revision": "d7215b0ad3fc2c562e8317fd9bca058fd4863804",
+  "arch": "arm64",
+  "minimum_system": "13.0",
+  "compiler": "Apple clang version 21.0.0 (clang-2100.0.123.102)",
+  "repository": "https://github.com/quickjs-ng/quickjs",
+  "sha256": "7b48ae17853bd66fbd24aa037f53cb77629e1c060481484511a145dbc7982ba2",
+  "source_files": [
+    "dtoa.c",
+    "libregexp.c",
+    "libunicode.c",
+    "quickjs.c",
+    "quickjs-libc.c",
+    "gen/repl.c",
+    "gen/standalone.c",
+    "qjs.c"
+  ],
+  "options": [
+    "-arch",
+    "arm64",
+    "-mmacosx-version-min=13.0",
+    "-std=gnu11",
+    "-O2",
+    "-fno-strict-aliasing",
+    "-fwrapv",
+    "-DQJS_BUILD_LIBC",
+    "-D_GNU_SOURCE",
+    "-Werror=unguarded-availability",
+    "-Werror=unguarded-availability-new",
+    "-I."
+  ],
+  "license_sha256": "96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171"
+}

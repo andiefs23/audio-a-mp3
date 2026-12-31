@@ -79,7 +79,7 @@ class InstagramWebKit(NSObject):
         configuration.userContentController().addUserScript_(script)
         style = A.NSWindowStyleMaskTitled | A.NSWindowStyleMaskClosable | A.NSWindowStyleMaskMiniaturizable | A.NSWindowStyleMaskResizable
         self.window = A.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(NSMakeRect(0, 0, 620, 750), style, A.NSBackingStoreBuffered, False)
-        self.window.setTitle_('Instagram · www.instagram.com')
+        self.window.setTitle_('Instagram (www.instagram.com)')
         self.window.setReleasedWhenClosed_(False)
         self.web = W.WKWebView.alloc().initWithFrame_configuration_(self.window.contentView().bounds(), configuration)
         self.web.setAutoresizingMask_(A.NSViewWidthSizable | A.NSViewHeightSizable)
@@ -172,7 +172,7 @@ class InstagramWebKit(NSObject):
             return
         url = self.web.URL()
         if url:
-            self.window.setTitle_('Instagram · ' + (urlsplit(str(url.absoluteString())).hostname or ''))
+            self.window.setTitle_('Instagram (' + (urlsplit(str(url.absoluteString())).hostname or '') + ')')
         if self.cookies_pending or time.monotonic() < self.next_cookie:
             return
         self.next_cookie = time.monotonic() + 1

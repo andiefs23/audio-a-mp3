@@ -2,6 +2,7 @@
 import hashlib
 from pathlib import Path
 import re
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -27,7 +28,11 @@ class _GitHubRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _open(url):
-    req = urllib.request.Request(url, headers={'User-Agent': 'ElBaixador-Updater/1.0'})
+    agent = 'ElBaixador-Updater/1.0'
+    if sys.platform == 'win32':
+        from update_transport import open_installer
+        return open_installer(url, agent)
+    req = urllib.request.Request(url, headers={'User-Agent': agent})
     return urllib.request.build_opener(_GitHubRedirect()).open(req, timeout=30)
 
 

@@ -4,10 +4,19 @@ import os
 from pathlib import Path
 import sys
 
+def windows_session_path():
+    root = os.environ.get('LOCALAPPDATA')
+    if not root:
+        raise ValueError('No s’ha pogut accedir a la carpeta privada de l’usuari de Windows.')
+    return Path(root) / 'AudioWhatsAppMp3' / 'InstagramSession.dat'
+
+
 def connected():
     if sys.platform == 'win32':
-        folder = Path(os.environ.get('LOCALAPPDATA') or (Path.home() / 'AppData/Local')) / 'AudioMp3'
-        return (folder / 'InstagramSession.dat').is_file()
+        try:
+            return windows_session_path().is_file()
+        except (OSError, ValueError):
+            return False
     folder = Path.home() / 'Library/Application Support/AudioMp3'
     try:
         settings = json.loads((folder / 'BrowserChoice.json').read_text(encoding='utf-8'))

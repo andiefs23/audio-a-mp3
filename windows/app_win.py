@@ -6,6 +6,9 @@ Also serves as the --worker and --smoke-engine entry point when frozen with PyIn
 from __future__ import annotations
 
 import ctypes
+import hashlib
+from collections import deque
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -30,7 +33,25 @@ APP_VERSION = (Path(__file__).resolve().parent / 'VERSION').read_text(encoding='
 GITHUB_REPO = 'andiefs23/audio-a-mp3'
 
 
+@lru_cache(maxsize=1)
+def build_label():
+    if not getattr(sys, 'frozen', False):
+        return f'El Baixador {APP_VERSION} (desenvolupament)'
+    try:
+        with open(sys.executable, 'rb') as exe:
+            digest = hashlib.file_digest(exe, 'sha256').hexdigest()[:12].upper()
+    except OSError:
+        return f'El Baixador {APP_VERSION}'
+    return f'El Baixador {APP_VERSION} (EXE {digest})'
+
+
 def _ensure_paths() -> None:
+    # The source tree stores WindowsNetwork and BrowserLogin separately.
+    # Appending avoids selecting the old payload's Download.py.
+    if not getattr(sys, 'frozen', False):
+        payload = str(Path(__file__).resolve().parent / 'payload' / 'network')
+        if payload not in sys.path:
+            sys.path.append(payload)
     for p in (ROOT, ROOT / 'network'):
         s = str(p)
         if s not in sys.path:
@@ -38,11 +59,8 @@ def _ensure_paths() -> None:
 
 
 def _run_smoke_engine(engine_dir: str) -> int:
-    sys.path.insert(0, engine_dir)
-    import yt_dlp
-    import yt_dlp_ejs
-    print(yt_dlp.version.__version__)
-    return 0
+    from updater import smoke_engine
+    return smoke_engine(engine_dir)
 
 
 def _run_worker(argv: list[str]) -> int:
@@ -66,7 +84,9 @@ def _run_self_test(result_path: str | None = None) -> int:
     from platforms import platform_index
     from updater import installed_engine_versions
     import auto_update
+    import update_transport
     assert callable(auto_update.install)
+    assert callable(update_transport.open_installer) and callable(update_transport.read_data)
 
     ffmpeg = ROOT / 'bin' / ('ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
     qjs = ROOT / 'bin' / ('qjs.exe' if os.name == 'nt' else 'qjs')
@@ -106,8 +126,24 @@ def _run_self_test(result_path: str | None = None) -> int:
             media_format='mp3',
         )
         assert isinstance(yt_opts, dict) and 'js_runtimes' in yt_opts, 'Download.options returned invalid dict'
+        import youtube_formats as formats
+        import youtube_check as check
+        page = check.CLIP
+        stage = Path(opts_tmp)
+        track = dict(url='https://fixture.googlevideo.com/videoplayback', format_id='18',
+                     protocol='https', ext='mp4', height=360, vcodec='h264', acodec='aac')
+        formats.store(stage, page, dict(id=page[-11:], extractor='youtube', extractor_key='Youtube',
+                                        duration=56, formats=[track]))
+        raw = formats.from_worker(stage, page)
+        assert not (stage / formats.NAME).exists()
+        assert formats.read(raw, page)['formats'][0]['height'] == 360
+        assert formats.read(raw, 'https://youtu.be/XXXXXXXXXXX') is None
     win_net = 'n/a'
     if os.name == 'nt':
+        import BrowserLogin
+        from session_state import windows_session_path
+        assert BrowserLogin.session_path() == windows_session_path(), 'Wrong login module in Windows package'
+        assert callable(Download.check_media_file), 'Incorrect legacy download module in Windows package'
         assert 'WindowsNetwork' in sys.modules, 'WindowsNetwork module was not loaded by Download.options()'
         assert Download.NETWORK_INFO, 'WindowsNetwork diagnostic was not populated'
         win_net = Download.NETWORK_INFO
@@ -161,16 +197,21 @@ def _msgbox(title: str, text: str, flags: int = 0x40) -> int:
 class WindowsController:
     def __init__(self) -> None:
         _ensure_paths()
-        from core import LocalFiles, QualityProbe, Row
+        from core import LocalFiles, QualityProbe, Row, SaveFolder
         self.ffmpeg = ROOT / 'bin' / ('ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
         from app_settings import Settings
         self.settings = Settings(APP_VERSION, webbrowser.open, offer_update=self.offer_update)
         self.files = LocalFiles(self.ffmpeg)
+        self.save_folder = SaveFolder()
+        from youtube_check import Check
+        self.youtube = Check(ROOT)
+        self.youtube_prompt = False
         self.rows = [Row(ROOT, i) for i in range(5)]
         self.probe = QualityProbe(ROOT)
         self.window = None
         self.ready = False
         self.closing = False
+        self.close_prompt = False
         self.opened_at = time.monotonic()
         self.last_state = ''
         self.pending_paths: list[str] = []
@@ -183,6 +224,10 @@ class WindowsController:
         self.restart_ready = False
         self.active_actions = 0
         self.lock = threading.RLock()
+        self._render_lock = threading.Lock()
+        self._dispatch_lock = threading.Lock()
+        self._actions = deque()
+        self._draining = False
 
     def js(self, script: str) -> None:
         win = self.window
@@ -195,23 +240,30 @@ class WindowsController:
 
     def render(self, force: bool = False) -> None:
         from session_state import connected as session_connected
-        with self.lock:
-            try:
-                connected = session_connected() and not self.rows[2].auth_needed
-            except OSError:
-                connected = False
-            state = json.dumps(
-                dict(
-                    files=self.files.state(),
-                    rows=[row.state() for row in self.rows],
-                    connected=connected,
-                    probe=self.probe.state(),
-                ),
-                ensure_ascii=True,
-            )
-            if force or state != self.last_state:
+        # WinForms can synchronously ask on_closing() for the state while
+        # WebView2 waits for that same UI thread. Serialize snapshots without
+        # holding the state lock during an Invoke.
+        with self._render_lock:
+            with self.lock:
+                if self.closing:
+                    return
+                try:
+                    connected = session_connected() and not self.rows[2].auth_needed
+                except OSError:
+                    connected = False
+                state = json.dumps(
+                    dict(
+                        files=self.files.state(),
+                        rows=[row.state() for row in self.rows],
+                        connected=connected,
+                        probe=self.probe.state(),
+                    ),
+                    ensure_ascii=True,
+                )
+                if not force and state == self.last_state:
+                    return
                 self.last_state = state
-                self.js('window.render(' + state + ')')
+            self.js('window.render(' + state + ')')
 
     def reveal(self, path: str) -> None:
         if not path or not Path(path).is_file():
@@ -227,14 +279,64 @@ class WindowsController:
         eng = installed_engine_versions()
         _msgbox(
             'Quant a El Baixador',
-            f'El Baixador (Windows x64)\n'
-            f'Versió {APP_VERSION} (motor yt-dlp {eng.get("yt-dlp", "?")}, {eng.get("source", "integrat")}).\n\n'
-            f'Àudios a MP3 i vídeos a MP4 per a YouTube, X, Instagram, TikTok i Spotify.',
+            f'{build_label()}\nWindows x64\nMotor yt-dlp {eng.get("yt-dlp", "?")} ({eng.get("source", "integrat")})',
         )
+
+    def _youtube_message(self, title, detail, flags=0x40):
+        if os.name == 'nt' and self.window is not None:
+            form = self.window.native
+            if form is None or form.IsDisposed is True or not form.IsHandleCreated:
+                return 0
+            def show():
+                if self.closing or form.IsDisposed is True or not form.IsHandleCreated:
+                    return 0
+                owner = ctypes.c_void_p(form.Handle.ToInt64())
+                return ctypes.windll.user32.MessageBoxW(owner, str(detail), str(title), flags)
+            try:
+                return self._on_form(form, show)
+            except Exception:
+                # Windows can dispose of the native handle before Invoke runs.
+                if self.closing or form.IsDisposed is True or not form.IsHandleCreated:
+                    return 0
+                raise
+        return _msgbox(title, detail, flags)
+
+    def _youtube_result(self, result):
+        try:
+            from youtube_check import report
+            if not self.closing:
+                self._youtube_message(*report(result, build_label()))
+        finally:
+            with self.lock:
+                self.youtube_prompt = False
+
+    def check_youtube(self):
+        from youtube_check import PROMPT, MESSAGES
+        with self.lock:
+            if (self.youtube_prompt or self.closing or self.close_prompt or self.updating
+                    or self.update_prompt or self.active_actions):
+                return
+            self.youtube_prompt = True
+            previous = self.youtube.job
+        try:
+            if previous is not None:
+                answer = self._youtube_message('Prova de YouTube', 'Vols aturar la prova en curs?', 0x124)
+                with self.lock:
+                    if answer == 6 and previous is self.youtube.job:
+                        self.youtube.cancel()
+            elif self._youtube_message('Vols provar YouTube?', PROMPT, 0x24) == 6:
+                with self.lock:
+                    if not self.closing and not self.updating:
+                        self.youtube.start()
+        except OSError:
+            self._youtube_message('Prova de YouTube', MESSAGES['storage'])
+        finally:
+            with self.lock:
+                self.youtube_prompt = False
 
     def check_updates(self, silent: bool = False) -> None:
         with self.lock:
-            busy = self.update_checking or self.update_prompt or self.updating or self.closing
+            busy = self.update_checking or self.update_prompt or self.updating or self.closing or self.youtube_prompt or self.close_prompt
             if not busy:
                 self.update_checking = True
         if busy:
@@ -243,28 +345,18 @@ class WindowsController:
             return
 
         def _worker() -> None:
-            from updater import check_app_update, mark_auto_checked, update_engine
-            eng_res = None
-            eng_err = ''
-            app_res = None
-            app_err = ''
+            from updater import check_updates
             try:
-                eng_res = update_engine()
-            except Exception as exc:
-                eng_err = str(exc)
-            try:
-                app_res = check_app_update(APP_VERSION, GITHUB_REPO)
-            except Exception as exc:
-                app_err = str(exc)
-            if not app_err:
-                mark_auto_checked()
-            self.update_checking = False
-            self._present_update_dialog(silent, eng_res, eng_err, app_res, app_err)
+                result = check_updates(APP_VERSION, GITHUB_REPO)
+            finally:
+                self.update_checking = False
+            self._present_update_dialog(silent, *result)
 
         threading.Thread(target=_worker, daemon=True).start()
 
     def _work_in_progress(self):
-        return (self.active_actions or self.files.busy or self.pending_prepare is not None
+        return (self.close_prompt or self.youtube.busy or self.youtube_prompt
+                or self.active_actions or self.settings.sending or self.files.busy or self.pending_prepare is not None
                 or any(r.busy or (r.ready and not r.saved) for r in self.rows))
 
     def update_status(self, percent):
@@ -342,7 +434,33 @@ class WindowsController:
             payload = json.loads(raw) if isinstance(raw, str) else dict(raw)
         except Exception:
             return
-        threading.Thread(target=self._handle_safe, args=(payload,), daemon=True).start()
+        if not isinstance(payload,dict) or not isinstance(payload.get('action'),str):
+            return
+        # A format switch invalidates the previous result. The following
+        # Prepare may not overtake it or the fresh clip can be discarded.
+        # Do not hold the controller lock while talking to WebView2.
+        with self._dispatch_lock:
+            if self.closing:
+                return
+            if (self._actions and payload['action']=='urlChanged' and self._actions[-1]['action']=='urlChanged'
+                    and not self._actions[-1].get('stop')):
+                self._actions[-1] = payload
+            else:
+                self._actions.append(payload)
+            if self._draining:
+                return
+            self._draining = True
+        threading.Thread(target=self._drain_actions,daemon=True,name='ElBaixador-actions').start()
+
+    def _drain_actions(self):
+        while True:
+            with self._dispatch_lock:
+                if self.closing or not self._actions:
+                    self._actions.clear()
+                    self._draining = False
+                    return
+                payload = self._actions.popleft()
+            self._handle_safe(payload)
 
     def _handle_safe(self, payload: dict) -> None:
         try:
@@ -353,12 +471,18 @@ class WindowsController:
 
     def handle(self, payload: dict) -> None:
         with self.lock:
-            if self.closing or self.updating or self.update_prompt:
+            if self.closing or self.close_prompt or self.updating or self.update_prompt:
+                if payload.get('action') == 'settingsSuggest':
+                    self.settings._emit(notice='unsent')
+                return
+            if payload.get('action') == 'settingsSuggest':
+                # Record the pending submission before another thread can restart the app.
+                self.settings.handle(payload)
                 return
         if self.settings.handle(payload):
             return
         with self.lock:
-            if self.closing or self.updating or self.update_prompt:
+            if self.closing or self.close_prompt or self.updating or self.update_prompt:
                 return
             self.active_actions += 1
         try:
@@ -366,6 +490,28 @@ class WindowsController:
         finally:
             with self.lock:
                 self.active_actions -= 1
+
+    def _file_dialog(self, kind, **options):
+        # Bridge callbacks run on background threads. WinForms owns the STA
+        # and the dialog owner HWND, so marshal both pickers there.
+        window = self.window
+        form = window.native
+        # SaveFolder has already checked a supplied directory with a timeout.
+        if not options.get('directory'):
+            options['directory'] = str(Path.home())
+        return self._on_form(form, lambda: window.create_file_dialog(kind, **options))
+
+    @staticmethod
+    def _on_form(form, callback):
+        # Never hold controller.lock while waiting for the UI thread.
+        if not form.InvokeRequired:
+            return callback()
+        from System import Action
+        result = []
+        def show():
+            result.append(callback())
+        form.Invoke(Action(show))
+        return result[0]
 
     def _handle_action(self, payload: dict) -> None:
         import webview
@@ -392,7 +538,7 @@ class WindowsController:
                 if self.files.busy:
                     return
             if self.window is not None:
-                selected = self.window.create_file_dialog(
+                selected = self._file_dialog(
                     webview.FileDialog.OPEN,
                     allow_multiple=True,
                 )
@@ -410,6 +556,8 @@ class WindowsController:
 
         if action == 'convertFiles':
             with self.lock:
+                if self.files.busy != (payload.get('stop') is True):
+                    return
                 if self.files.busy:
                     self.files.cancel()
                 else:
@@ -468,10 +616,7 @@ class WindowsController:
                 if url != self.probe.url:
                     self.probe.reset()
                 for row in self.rows:
-                    if not row.busy:
-                        row.clean()
-                        row.message = row.error = row.retry_url = ''
-                        row.auth_needed = False
+                    row.invalidate(payload)
             self.render()
             return
 
@@ -481,24 +626,24 @@ class WindowsController:
                 return
             if action == 'details':
                 with self.lock:
-                    err = self.rows[index].error
+                    row = self.rows[index]
+                    err = row.error if row.matches_choice(payload) else ''
                 if err:
-                    _msgbox('Detall de l’operació', err)
+                    _msgbox('Detall de l’operació', f'{err}\n\n{build_label()}')
                 return
 
             if action == 'download':
                 with self.lock:
                     row = self.rows[index]
-                    if not row.ready or row.busy:
+                    if not row.ready or row.busy or not row.matches_choice(payload):
                         return
                     ready_path = Path(row.ready)
                 is_video = ready_path.suffix.lower() == '.mp4'
-                downloads_dir = str(Path.home() / 'Downloads')
                 ftypes = ('Vídeo MP4 (*.mp4)',) if is_video else ('Àudio MP3 (*.mp3)',)
                 if self.window is not None:
-                    chosen = self.window.create_file_dialog(
+                    chosen = self._file_dialog(
                         webview.FileDialog.SAVE,
-                        directory=downloads_dir,
+                        directory=str(self.save_folder.current()),
                         save_filename=ready_path.name,
                         file_types=ftypes,
                     )
@@ -507,7 +652,8 @@ class WindowsController:
                     if chosen:
                         with self.lock:
                             row = self.rows[index]
-                            if row.ready and not row.busy:
+                            if (not self.closing and row.ready == str(ready_path) and not row.busy
+                                    and row.matches_choice(payload)):
                                 row.start('save', row.ready, str(chosen))
                 self.render()
                 return
@@ -516,6 +662,8 @@ class WindowsController:
                 with self.lock:
                     row = self.rows[index]
                     if any(other.busy for other in self.rows if other is not row):
+                        return
+                    if not row.begin_action(payload):
                         return
                     if row.busy:
                         if self.pending_prepare and self.pending_prepare[0] == index:
@@ -529,10 +677,7 @@ class WindowsController:
                     else:
                         url = str(payload.get('url', '')).strip()
                         try:
-                            if platform_index(url) != index:
-                                raise ValueError('No s’ha reconegut la plataforma de l’enllaç.')
-                            from Download import validate_url
-                            validate_url(url)
+                            self.probe.validate_request(index, url, retry_probe=payload.get('retryProbe') is True)
                         except ValueError as error:
                             row.message = str(error)
                             row.error = str(error)
@@ -551,7 +696,7 @@ class WindowsController:
                             else:
                                 if self.probe.loading:
                                     self.probe.cancel()
-                                row.start('prepare', url, media_format=media_format, quality=quality)
+                                self.probe.start_media(row, url, media_format, quality)
                 self.render()
 
     def on_files_dropped(self, event) -> None:
@@ -580,6 +725,15 @@ class WindowsController:
 
     def poll_once(self) -> None:
         with self.lock:
+            if self.close_prompt or self.closing:
+                return
+            result = (self.youtube.poll() if not
+                      (self.youtube_prompt or self.active_actions or self.update_prompt) else None)
+            if result is not None:
+                self.youtube_prompt = True
+        if result is not None:
+            threading.Thread(target=self._youtube_result, args=(result,), daemon=True).start()
+        with self.lock:
             if self.updating or self.closing:
                 return
             if (self.update_pending and not self.update_prompt and not self.update_checking
@@ -597,6 +751,8 @@ class WindowsController:
         reveal_paths: list[str] = []
         changed = False
         with self.lock:
+            if self.closing:
+                return
             active = (
                 self.files.busy
                 or self.probe.loading
@@ -610,13 +766,14 @@ class WindowsController:
             if self.pending_prepare and not self.probe.loading:
                 p_index, p_url, p_fmt, p_qual = self.pending_prepare
                 self.pending_prepare = None
-                self.rows[p_index].native_pending = False
-                self.rows[p_index].start('prepare', p_url, media_format=p_fmt, quality=p_qual)
+                if self.probe.finish_wait(self.rows[p_index], p_url):
+                    self.probe.start_media(self.rows[p_index], p_url, p_fmt, p_qual)
             if self.files.tick() and self.files.output:
                 reveal_paths.append(self.files.output)
             for row in self.rows:
-                event = row.tick()
+                event = self.probe.tick_row(row)
                 if event and event[0] == 'saved':
+                    self.save_folder.remember(event[1])
                     reveal_paths.append(event[1])
                 elif event and event[0] == 'auth' and event[1]:
                     row.start('prepare', event[1], media_format=row.media_format, quality=row.quality)
@@ -627,16 +784,33 @@ class WindowsController:
 
     def on_closing(self) -> bool:
         with self.lock:
-            if self.updating and not self.restart_ready:
+            if self.closing:
+                return True
+            if (self.close_prompt or self.youtube_prompt or self.active_actions
+                    or ((self.updating or self.update_prompt) and not self.restart_ready)):
                 return False
-            busy = self.files.busy or any(row.busy for row in self.rows)
+            self.close_prompt = True
+            busy = self.pending_prepare is not None or self.files.busy or any(
+                row.busy and row.stopping is None for row in self.rows)
+        try:
+            return self._finish_closing(busy)
+        finally:
+            with self.lock:
+                self.close_prompt = False
+
+    def _finish_closing(self, busy: bool) -> bool:
         if busy:
             # MB_YESNO | MB_ICONQUESTION = 0x24
             choice = _msgbox('Hi ha operacions en curs.', 'Vols aturar-les i sortir?', 0x24)
             if choice != 6:
                 return False
-        self.closing = True
         with self.lock:
+            if (self.youtube_prompt or self.active_actions
+                    or ((self.updating or self.update_prompt) and not self.restart_ready)):
+                return False
+            self.closing = True
+            self.pending_prepare = None
+            self.youtube.cancel()
             self.probe.cancel()
             self.files.cancel()
             for row in self.rows:
@@ -726,6 +900,7 @@ def main() -> int:
             'El Baixador',
             [
                 MenuAction('Quant a El Baixador', controller.show_about),
+                MenuAction('Prova YouTube…', controller.check_youtube),
                 MenuAction('Comprova actualitzacions…', lambda: controller.check_updates(silent=False)),
                 MenuSeparator(),
                 MenuAction('Surt d’El Baixador', window.destroy),
